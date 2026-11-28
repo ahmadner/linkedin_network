@@ -1,8 +1,11 @@
-import { companyKey } from "./text";
-import type { Contact, CompanyRow, Profile } from "./types";
+import { daysBetween } from "./dates";
+import { activeOverride, conversations, type Conversation, type InboxOverride } from "./inbox";
+import { companyKey, personKey } from "./text";
+import type { CompanyRow, Contact, ConversationAnalysis, Profile, StoredMessage } from "./types";
 
 export type GapKind = "industry" | "company" | "function";
 export type GapLevel = "none" | "weak" | "ok";
+export type GapNeed = "people" | "recruiter" | "manager";
 
 export interface Gap {
   kind: GapKind;
@@ -10,9 +13,15 @@ export interface Gap {
   contacts: number;
   recruiters: number;
   decisionMakers: number;
+  warm: number;
+  added30: number;
   level: GapLevel;
+  needs: GapNeed[];
   advice: string;
   search: string;
+  recruiterSearch: string;
+  managerSearch: string;
+  best: Contact | null;
 }
 
 export type ActionKind = "start" | "reconnect" | "follow_up";
@@ -23,22 +32,68 @@ export interface PersonSuggestion {
   reason: string;
 }
 
-export interface CompanySuggestion {
+export type PlayKind = "intro" | "direct" | "expand" | "reconnect" | "signal";
+export type CompanyPlayKind = Extract<PlayKind, "intro" | "direct" | "expand">;
+
+export interface CompanyPlay {
+  id: string;
+  kind: CompanyPlayKind;
   company: CompanyRow;
   targeted: boolean;
-  reason: string;
+  priority: number;
+  person: Contact;
+  target: Contact | null;
+  warm: number;
+  reasons: string[];
+}
+
+export interface Dormant {
+  id: string;
+  contact: Contact;
+  lastText: string;
+  lastAt: string;
+}
+
+export type SignalSource = "ai" | "keywords";
+
+export interface Signal {
+  id: string;
+  key: string;
+  contact: Contact | null;
+  name: string;
+  source: SignalSource;
+  quote: string;
+  quoteAt: string;
+  lastAt: string;
+  awaitingMe: boolean;
+  nextStep: string;
+  thread: string;
 }
 
 export const GAP_KIND_LABEL: Record<GapKind, string> = { industry: "قطاع", company: "شركة", function: "تخصص" };
 export const GAP_LEVEL_LABEL: Record<GapLevel, string> = { none: "ما في حدا", weak: "ضعيف", ok: "منيح" };
+export const GAP_NEED_LABEL: Record<GapNeed, string> = { people: "ناس أكثر", recruiter: "Recruiter", manager: "مدير بالمجال" };
 export const ACTION_LABEL: Record<ActionKind, string> = { start: "ابدأ تواصل", reconnect: "ارجع احكي معه", follow_up: "تابع معه" };
+export const PLAY_LABEL: Record<PlayKind, string> = {
+  intro: "اطلب تعريف",
+  direct: "تواصل مباشر",
+  expand: "وسّع المدخل",
+  reconnect: "رجّع العلاقة",
+  signal: "فرصة بمحادثة",
+};
 
 const WEAK_BELOW = 5;
 const RECONNECT_AFTER_DAYS = 90;
 const FOLLOW_UP_AFTER_DAYS = 7;
 const PER_COMPANY = 2;
-
+const SIGNAL_DAYS = 60;
+const ADDED_DAYS = 30;
+const HR_FUNCTION = "HR & Recruiting";
 const RECRUITER_TITLE = "Technical Recruiter";
+const DONE_STATUS = "Closed - no fit";
+
+const SIGNAL_RE =
+  /\b(vacanc\w*|openings?|open\s+(?:role|position)s?|hiring|interview\w*|cv|resume|résumé|referr\w*|refer\s+you|job\s+(?:offer|opening|post\w*|description)|position|apply|application)\b|وظيف[؀-ۿ]*|شاغر|مقابل[ةه]|سيرت[كي]|السيرة\s*الذاتية|سي\s*في|ترشيح|رشّح|رشح[؀-ۿ]*|توظيف|فرصة\s*عمل|تقديم|قدّم/i;
 
 export function linkedinPeopleSearch(keywords: string): string {
   return `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(keywords.trim())}`;
@@ -48,68 +103,115 @@ export function linkedinCompanySearch(keywords: string): string {
   return `https://www.linkedin.com/search/results/companies/?keywords=${encodeURIComponent(keywords.trim())}`;
 }
 
-function level(contacts: number, recruiters: number, decisionMakers: number): GapLevel {
-  if (contacts === 0) return "none";
-  if (contacts < WEAK_BELOW || recruiters === 0 || decisionMakers === 0) return "weak";
-  return "ok";
+export function isTwoWay(c: Contact): boolean {
+  return c.history.sentByMe > 0 && c.history.received > 0;
 }
 
-function missing(recruiters: number, decisionMakers: number): string {
-  const parts: string[] = [];
-  if (recruiters === 0) parts.push("Recruiter");
-  if (decisionMakers === 0) parts.push("صاحب قرار (Manager وأعلى)");
-  return parts.join(" ولا ");
+export function isValuable(c: Contact): boolean {
+  return c.bucket === "A" || c.bucket === "B" || c.isRecruiter;
 }
 
-function summarize(list: Contact[]): { contacts: number; recruiters: number; decisionMakers: number } {
-  let recruiters = 0;
-  let decisionMakers = 0;
-  for (const c of list) {
-    if (c.isRecruiter) recruiters += 1;
-    if (c.isDecisionMaker) decisionMakers += 1;
-  }
-  return { contacts: list.length, recruiters, decisionMakers };
+function isClosed(c: Contact): boolean {
+  return c.tracking.status === DONE_STATUS;
 }
 
-function adviceFor(kind: GapKind, target: string, s: ReturnType<typeof summarize>, lvl: GapLevel): string {
+function isHiringSide(c: Contact, functions: Set<string>): boolean {
+  return c.isRecruiter || (c.isDecisionMaker && (functions.size === 0 || functions.has(c.function)));
+}
+
+function recentlyAdded(c: Contact, today: string): boolean {
+  return c.connectedDate !== null && daysBetween(c.connectedDate, today) <= ADDED_DAYS;
+}
+
+function needsFor(kind: GapKind, target: string, contacts: number, recruiters: number, decisionMakers: number): GapNeed[] {
+  const needs: GapNeed[] = [];
+  if (contacts < WEAK_BELOW) needs.push("people");
+  const hr = kind === "function" && target === HR_FUNCTION;
+  if (kind !== "function" && recruiters === 0) needs.push("recruiter");
+  if (!hr && decisionMakers === 0) needs.push("manager");
+  return needs;
+}
+
+function adviceFor(kind: GapKind, target: string, gap: Pick<Gap, "contacts" | "needs" | "warm" | "best">): string {
   const where = kind === "company" ? `بـ ${target}` : kind === "industry" ? `بقطاع ${target}` : `بتخصص ${target}`;
-  if (lvl === "none") {
+  if (gap.contacts === 0) {
     return kind === "company"
-      ? `ما بتعرف حدا ${where}. ابدأ بـ Recruiter فيها، وبعدها مدير الفريق الي بدك تشتغل فيه.`
+      ? `ما بتعرف حدا ${where}. ابعت دعوة لـ Recruiter فيها، وبعده لمدير الفريق اللي بدك تشتغل فيه.`
       : `ما عندك حدا ${where}. ضيف 3 لـ 5 أشخاص، أولهم Recruiters وبعدهم مدراء.`;
   }
-  if (lvl === "weak") {
-    const gap = missing(s.recruiters, s.decisionMakers);
-    return gap ? `عندك ${s.contacts} ${where}، بس ما في ${gap}. ضيف واحد أو اثنين.` : `عندك ${s.contacts} بس ${where}. وسّع شوي عشان يكون عندك أكثر من مدخل.`;
-  }
-  return `عندك ${s.contacts} ${where}، منهم ${s.recruiters} Recruiter و ${s.decisionMakers} صاحب قرار. ركّز على التواصل معهم.`;
+  const missing = gap.needs.filter((n) => n !== "people").map((n) => GAP_NEED_LABEL[n]);
+  const entry = gap.best ? ` أقرب مدخل عندك ${gap.best.fullName}${gap.warm > 0 ? "، وبتحكوا مع بعض" : ""}.` : "";
+  if (missing.length > 0) return `عندك ${gap.contacts} ${where} بس ما في ${missing.join(" ولا ")}. ضيف واحد أو اثنين.${entry}`;
+  if (gap.needs.includes("people")) return `عندك ${gap.contacts} بس ${where}. وسّع عشان يكون عندك أكثر من مدخل.${entry}`;
+  return `تغطيتك ${where} منيحة.${entry}`;
 }
 
-export function networkGaps(contacts: Contact[], profile: Profile): Gap[] {
+function bestEntry(members: Contact[]): Contact | null {
+  let best: Contact | null = null;
+  for (const c of members) {
+    if (isClosed(c)) continue;
+    if (!best || Number(isTwoWay(c)) - Number(isTwoWay(best)) > 0 || (isTwoWay(c) === isTwoWay(best) && c.score > best.score)) best = c;
+  }
+  return best;
+}
+
+export function networkGaps(contacts: Contact[], profile: Profile, today = new Date().toISOString().slice(0, 10)): Gap[] {
   const t = profile.targeting;
   const location = profile.me.location.split(",")[0]?.trim() ?? "";
-  const role = (profile.me.target_roles[0] ?? profile.me.current_role).trim();
+  const functions = new Set(t.target_functions);
+  const leadTitle = (fn: string): string => fn === HR_FUNCTION ? "Talent Acquisition Manager" : `${fn.split("&")[0]?.trim() || fn} Manager`;
+  const mainFunction = t.target_functions.find((fn) => fn !== HR_FUNCTION) ?? "Engineering & Software";
+  const byCompany = new Map<string, Contact[]>();
+  const byIndustry = new Map<string, Contact[]>();
+  const byFunction = new Map<string, Contact[]>();
+  const add = (map: Map<string, Contact[]>, key: string, c: Contact): void => {
+    if (!key) return;
+    const list = map.get(key);
+    if (list) list.push(c);
+    else map.set(key, [c]);
+  };
+  for (const c of contacts) {
+    add(byCompany, c.companyKey, c);
+    add(byIndustry, c.industry, c);
+    add(byFunction, c.function, c);
+  }
   const gaps: Gap[] = [];
-  const push = (kind: GapKind, target: string, members: Contact[], search: string): void => {
-    const s = summarize(members);
-    const lvl = level(s.contacts, s.recruiters, s.decisionMakers);
-    gaps.push({ kind, target, ...s, level: lvl, advice: adviceFor(kind, target, s, lvl), search: linkedinPeopleSearch(search) });
+  const push = (kind: GapKind, target: string, members: Contact[], scope: string): void => {
+    let recruiters = 0;
+    let decisionMakers = 0;
+    let warm = 0;
+    let added30 = 0;
+    for (const c of members) {
+      if (c.isRecruiter) recruiters += 1;
+      if (c.isDecisionMaker && (kind === "function" || functions.size === 0 || functions.has(c.function))) decisionMakers += 1;
+      if (isTwoWay(c)) warm += 1;
+      if (recentlyAdded(c, today)) added30 += 1;
+    }
+    const contacts = members.length;
+    const needs = needsFor(kind, target, contacts, recruiters, decisionMakers);
+    const level: GapLevel = contacts === 0 ? "none" : needs.length > 0 ? "weak" : "ok";
+    const recruiterSearch = linkedinPeopleSearch([RECRUITER_TITLE, scope, kind === "company" ? "" : location].filter(Boolean).join(" "));
+    const managerSearch = linkedinPeopleSearch([leadTitle(kind === "function" ? target : mainFunction), scope, kind === "company" ? "" : location].filter(Boolean).join(" "));
+    const best = bestEntry(members);
+    const base = { contacts, needs, warm, best };
+    gaps.push({
+      kind, target, contacts, recruiters, decisionMakers, warm, added30, level, needs, best,
+      advice: adviceFor(kind, target, base),
+      search: needs.includes("recruiter") ? recruiterSearch : needs.includes("manager") || kind === "function" ? managerSearch : recruiterSearch,
+      recruiterSearch,
+      managerSearch,
+    });
   };
 
   for (const company of t.target_companies) {
     const key = companyKey(company);
-    if (!key) continue;
-    push("company", company, contacts.filter((c) => c.companyKey === key), `${RECRUITER_TITLE} ${company}`);
+    if (key) push("company", company, byCompany.get(key) ?? [], company);
   }
-  for (const industry of t.target_industries) {
-    push("industry", industry, contacts.filter((c) => c.industry === industry), [RECRUITER_TITLE, industry.split("&")[0]?.trim() ?? industry, location].filter(Boolean).join(" "));
-  }
-  for (const fn of t.target_functions) {
-    const search = fn === "HR & Recruiting" ? [RECRUITER_TITLE, location].filter(Boolean).join(" ") : [role, "Manager", location].filter(Boolean).join(" ");
-    push("function", fn, contacts.filter((c) => c.function === fn), search);
-  }
+  for (const industry of t.target_industries) push("industry", industry, byIndustry.get(industry) ?? [], industry.split("&")[0]?.trim() ?? industry);
+  for (const fn of t.target_functions) push("function", fn, byFunction.get(fn) ?? [], "");
   const order: Record<GapLevel, number> = { none: 0, weak: 1, ok: 2 };
-  return gaps.sort((a, b) => order[a.level] - order[b.level] || a.contacts - b.contacts);
+  const kindOrder: Record<GapKind, number> = { company: 0, industry: 1, function: 2 };
+  return gaps.sort((a, b) => order[a.level] - order[b.level] || kindOrder[a.kind] - kindOrder[b.kind] || a.contacts - b.contacts);
 }
 
 function scoreReason(c: Contact): string {
@@ -146,23 +248,162 @@ export function suggestPeople(contacts: Contact[], limit = 60): PersonSuggestion
   return out.sort((a, b) => b.contact.score - a.contact.score || order[a.action] - order[b.action]).slice(0, limit);
 }
 
-export function suggestCompanies(companies: CompanyRow[], profile: Profile, limit = 40): CompanySuggestion[] {
-  const targetKeys = new Set(profile.targeting.target_companies.map(companyKey).filter(Boolean));
-  const industries = new Set(profile.targeting.target_industries);
-  const out: CompanySuggestion[] = [];
-  for (const row of companies) {
-    const targeted = targetKeys.has(row.key);
-    if (!targeted && !industries.has(row.industry)) continue;
-    const reasons: string[] = [];
-    if (targeted) reasons.push("من شركاتك المستهدفة");
-    else reasons.push(`بقطاع ${row.industry}`);
-    reasons.push(`بتعرف ${row.count} فيها`);
-    if (row.hasRecruiter) reasons.push("في Recruiter");
-    if (row.decisionMakers > 0) reasons.push(`${row.decisionMakers} صاحب قرار`);
-    if (row.count === 1) reasons.push("مدخل واحد بس، وسّع العلاقة");
-    out.push({ company: row, targeted, reason: reasons.join(" · ") });
+export function playId(kind: PlayKind, personId: string, targetId = ""): string {
+  return `${kind}|${personId}|${targetId}`.slice(0, 300);
+}
+
+function byWarmth(a: Contact, b: Contact): number {
+  return (a.daysSinceContact ?? Infinity) - (b.daysSinceContact ?? Infinity) || b.score - a.score;
+}
+
+function byReach(a: Contact, b: Contact): number {
+  return Number(b.isRecruiter) - Number(a.isRecruiter) || b.score - a.score;
+}
+
+export function companyPlays(contacts: Contact[], companies: CompanyRow[], profile: Profile): CompanyPlay[] {
+  const t = profile.targeting;
+  const targetKeys = new Set(t.target_companies.map(companyKey).filter(Boolean));
+  const excluded = new Set(t.excluded_companies.map(companyKey).filter(Boolean));
+  const industries = new Set(t.target_industries);
+  const functions = new Set(t.target_functions);
+  const members = new Map<string, Contact[]>();
+  for (const c of contacts) {
+    if (!c.companyKey || isClosed(c)) continue;
+    const list = members.get(c.companyKey);
+    if (list) list.push(c);
+    else members.set(c.companyKey, [c]);
   }
-  return out
-    .sort((a, b) => Number(b.targeted) - Number(a.targeted) || b.company.bestScore - a.company.bestScore || b.company.count - a.company.count)
-    .slice(0, limit);
+  const plays: CompanyPlay[] = [];
+  for (const company of companies) {
+    if (excluded.has(company.key)) continue;
+    const targeted = targetKeys.has(company.key);
+    if (!targeted && !industries.has(company.industry)) continue;
+    const people = members.get(company.key) ?? [];
+    if (people.length === 0) continue;
+    const warm = people.filter(isTwoWay).sort(byWarmth);
+    const reachable = people.filter((c) => isHiringSide(c, functions) && c.history.sentByMe === 0 && !isTwoWay(c)).sort(byReach);
+    const insider = warm.find((c) => isHiringSide(c, functions));
+    const bridge = warm[0];
+    const target = reachable[0];
+    let kind: CompanyPlayKind;
+    let person: Contact;
+    let goal: Contact | null = null;
+    if (insider) {
+      kind = "direct";
+      person = insider;
+    } else if (bridge && target) {
+      kind = "intro";
+      person = bridge;
+      goal = target;
+    } else if (target) {
+      kind = "direct";
+      person = target;
+    } else {
+      kind = "expand";
+      person = bridge ?? [...people].sort((a, b) => b.score - a.score)[0]!;
+    }
+    if (kind === "expand" && !targeted && person.bucket !== "A" && person.bucket !== "B" && !isTwoWay(person)) continue;
+    const reasons: string[] = [targeted ? "من شركاتك المستهدفة" : `بقطاع ${company.industry}`, `بتعرف ${company.count} فيها`];
+    const lead = insider ?? bridge;
+    if (lead) reasons.push(`${lead.fullName} بتحكوا مع بعض${lead.daysSinceContact !== null ? `، آخر حكي قبل ${lead.daysSinceContact} يوم` : ""}`);
+    if (company.hasRecruiter) reasons.push("في Recruiter");
+    if (company.decisionMakers > 0) reasons.push(`${company.decisionMakers} صاحب قرار`);
+    const kindWeight: Record<CompanyPlayKind, number> = { intro: 30, direct: 18, expand: 6 };
+    const fresh = lead && lead.daysSinceContact !== null ? Math.max(0, 10 - Math.floor(lead.daysSinceContact / 30)) : 0;
+    const priority = Math.round((targeted ? 40 : 12) + kindWeight[kind] + (company.hasRecruiter ? 8 : 0) + Math.min(10, company.count) + fresh + Math.max(person.score, goal?.score ?? 0) / 5);
+    plays.push({ id: playId(kind, person.id, goal?.id ?? ""), kind, company, targeted, priority, person, target: goal, warm: warm.length, reasons });
+  }
+  return plays.sort((a, b) => b.priority - a.priority || b.company.count - a.company.count);
+}
+
+function lastIncoming(history: StoredMessage[]): StoredMessage | undefined {
+  for (let i = history.length - 1; i >= 0; i -= 1) if (!history[i]!.outgoing && history[i]!.content.trim()) return history[i];
+  return history[history.length - 1];
+}
+
+export function dormantContacts(contacts: Contact[], historyOf: (c: Contact) => StoredMessage[], limit = 30): Dormant[] {
+  return contacts
+    .filter((c) => isValuable(c) && isTwoWay(c) && !isClosed(c) && (c.daysSinceContact ?? 0) >= RECONNECT_AFTER_DAYS)
+    .sort((a, b) => b.score - a.score || (a.daysSinceContact ?? 0) - (b.daysSinceContact ?? 0))
+    .slice(0, limit)
+    .map((contact) => {
+      const last = lastIncoming(historyOf(contact));
+      return { id: playId("reconnect", contact.id), contact, lastText: last?.content.replace(/\s+/g, " ").trim() ?? "", lastAt: last?.at ?? contact.history.lastContact ?? "" };
+    });
+}
+
+function snippetAround(text: string, at: number, max = 160): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  const start = Math.max(0, Math.min(at - Math.floor(max / 3), clean.length - max));
+  return `${start > 0 ? "…" : ""}${clean.slice(start, start + max).trim()}${start + max < clean.length ? "…" : ""}`;
+}
+
+function signalMatch(conv: Conversation, since: string): { message: StoredMessage; index: number } | null {
+  for (let i = conv.items.length - 1; i >= 0; i -= 1) {
+    const m = conv.items[i]!.message;
+    if (m.at.slice(0, 10) < since) break;
+    if (m.outgoing) continue;
+    const hit = SIGNAL_RE.exec(m.content);
+    if (hit) return { message: m, index: hit.index };
+  }
+  return null;
+}
+
+export interface SignalInput {
+  contacts: Contact[];
+  messages: StoredMessage[];
+  analyses: Record<string, ConversationAnalysis>;
+  inbox: Record<string, InboxOverride>;
+  today: string;
+}
+
+export function opportunitySignals(input: SignalInput): Signal[] {
+  const { contacts, messages, analyses, inbox, today } = input;
+  const bySlug = new Map<string, Contact>();
+  const byName = new Map<string, Contact>();
+  for (const c of contacts) {
+    if (c.slug) bySlug.set(c.slug, c);
+    const key = personKey(c.fullName);
+    if (key && !byName.has(key)) byName.set(key, c);
+  }
+  const since = new Date(Date.parse(today) - SIGNAL_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const out: Signal[] = [];
+  for (const conv of conversations(messages)) {
+    if (conv.last.at.slice(0, 10) < since) break;
+    if (conv.people.length !== 1) continue;
+    const override = activeOverride(conv, inbox);
+    if (override?.status === "done") continue;
+    const party = conv.people[0]!;
+    const contact = (party.slug ? bySlug.get(party.slug) : undefined) ?? byName.get(personKey(party.name)) ?? null;
+    if (contact && isClosed(contact)) continue;
+    const analysis = analyses[`conversation:${conv.key}`.slice(0, 300)] ?? (contact ? analyses[contact.id] : undefined);
+    const aiFresh = analysis && analysis.lastMessageAt === conv.last.at;
+    if (aiFresh && analysis.stage === "closed") continue;
+    const ai = analysis?.stage === "opportunity";
+    const match = ai ? null : signalMatch(conv, since);
+    if (!ai && !match) continue;
+    const quoteSource = match?.message ?? lastIncoming(conv.items.map((i) => i.message));
+    const awaiting = (override?.status ?? conv.status) === "awaiting_me";
+    const days = daysBetween(conv.last.at.slice(0, 10), today);
+    const nextStep = ai && analysis.next_step_ar
+      ? analysis.next_step_ar
+      : awaiting ? "هم آخر من كتب. ردّ عليهم اليوم وثبّت الخطوة الجاية (موعد، CV، أو اسم الشخص المسؤول)."
+        : days >= FOLLOW_UP_AFTER_DAYS ? `آخر رسالة منك قبل ${days} يوم. ابعت متابعة قصيرة واسأل عن الخطوة الجاية.`
+          : "رديت عليهم. استنى ردّهم كم يوم، وجهّز اللي ممكن يطلبوه.";
+    out.push({
+      id: playId("signal", contact?.id ?? `conversation:${conv.key}`),
+      key: conv.key,
+      contact,
+      name: contact?.fullName ?? party.name,
+      source: ai ? "ai" : "keywords",
+      quote: quoteSource ? snippetAround(quoteSource.content, match?.index ?? 0) : "",
+      quoteAt: quoteSource?.at ?? conv.last.at,
+      lastAt: conv.last.at,
+      awaitingMe: awaiting,
+      nextStep,
+      thread: conv.thread,
+    });
+  }
+  return out.sort((a, b) => Number(b.awaitingMe) - Number(a.awaitingMe) || Number(b.source === "ai") - Number(a.source === "ai") || b.lastAt.localeCompare(a.lastAt));
 }
