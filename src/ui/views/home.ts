@@ -71,6 +71,8 @@ function nameList(names: string[]): string {
 function stepView(ctx: Ctx, step: Step, i: Insights): StepView {
   const { backlog, content, coverage } = i;
   switch (step.kind) {
+    case "opportunity":
+      return { icon: "target", title: step.count === 1 ? "في محادثة فيها فرصة شغل" : `في ${fmtNumber(step.count)} محادثات فيها فرصة شغل`, why: "حكي عن وظيفة أو CV أو مقابلة أو ترشيح بآخر شهرين. هاي أقرب خطوة للشغل، فثبّت الخطوة الجاية فيها قبل أي شي ثاني.", action: ["افتح الفرص", () => ctx.go("opportunities")] };
     case "profile":
       return { icon: "user", title: "كمّل ملفك وأهدافك", why: "الأولويات والرسائل والاقتراحات كلها بتنحسب من منصبك وأهدافك، وهلأ ناقصين.", action: ["عبّي ملفي", () => ctx.go("profile")] };
     case "reply": {
@@ -386,6 +388,8 @@ export function renderHome(ctx: Ctx): HTMLElement {
     profile: state.profile,
     dataAt: state.dataset.sync.lastSyncAt || state.dataset.importMeta.exportImportedAt,
     today: todayIso(),
+    analyses: state.ai.analyses,
+    inbox: state.inbox,
   });
   const index = conversationIndex(state.dataset.messages);
   const lastFrom = (c: Contact): string => {

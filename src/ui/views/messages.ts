@@ -279,3 +279,8 @@ export function renderMessages(ctx: Ctx, rerender: () => void): HTMLElement {
     ),
   );
 }
+
+export function openConversation(ctx: Ctx, key: string): void {
+  Object.assign(view, { selected: key, filter: "", q: "", older: 0, shown: LIST_STEP, scrolled: "" });
+  ctx.go("messages");
+}

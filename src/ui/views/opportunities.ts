@@ -1,17 +1,66 @@
-import { suggestNetworkMoves } from "../../ai/features";
+import { generatePlayMessage, suggestNetworkMoves } from "../../ai/features";
+import { conversationIndex } from "../../core/conversations";
+import { daysBetween, todayIso } from "../../core/dates";
+import { profileLink, threadUrl } from "../../core/links";
 import {
-  ACTION_LABEL, GAP_KIND_LABEL, GAP_LEVEL_LABEL, linkedinCompanySearch, linkedinPeopleSearch, networkGaps, suggestCompanies, suggestPeople,
-  type ActionKind, type CompanySuggestion, type Gap, type PersonSuggestion,
+  companyPlays, dormantContacts, GAP_KIND_LABEL, GAP_LEVEL_LABEL, linkedinCompanySearch, linkedinPeopleSearch, networkGaps, opportunitySignals, PLAY_LABEL,
+  type CompanyPlay, type CompanyPlayKind, type Dormant, type Gap, type PlayKind, type Signal,
 } from "../../core/opportunities";
-import type { SuggestedCompany } from "../../core/types";
+import { PlayWriter, type PlayBrief } from "../../core/plays";
+import { effectiveStage, newOpportunity, OPP_STAGE_LABEL, OPP_STAGES, STAGE_TRACKING, type OppStage, type TrackedOpportunity } from "../../core/tracker";
+import { STATUSES } from "../../core/tracking";
+import type { Contact, Lang, StoredMessage } from "../../core/types";
+import { newTracking } from "../../core/pipeline";
 import type { Column } from "../../io/excel";
-import { avatar, badge, card, exportLinks, linkedinLinks, noData, runAi, type Ctx } from "../context";
-import { h, select } from "../dom";
+import { textDir } from "../analysis";
+import { ago, avatar, badge, exportLinks, noData, runAi, type Ctx } from "../context";
+import { copyText, fmtNumber, h, select } from "../dom";
+import { icon, type IconName } from "../icons";
 import { openContact } from "./contacts";
+import { openConversation } from "./messages";
+import { queueMessages } from "./outreach";
 
-const view = { action: "" as "" | ActionKind };
+const PLAY_STEP = 8;
+const DORMANT_STEP = 6;
+const SIGNAL_STEP = 4;
+const BOARD_STAGES: OppStage[] = ["idea", "contacted", "replied", "meeting"];
+const WEAK_BELOW = 5;
 
-const GAP_TONE: Record<Gap["level"], string> = { none: "bad", weak: "warn", ok: "good" };
+type PlayFilter = "" | CompanyPlayKind;
+
+const view = { filter: "" as PlayFilter, shown: PLAY_STEP, dormant: DORMANT_STEP, signals: SIGNAL_STEP, open: "", lang: "ar" as Lang, texts: new Map<string, string>(), closed: false };
+
+interface Model {
+  contacts: Contact[];
+  byId: Map<string, Contact>;
+  history: (c: Pick<Contact, "slug" | "fullName">) => StoredMessage[];
+  signals: Signal[];
+  plays: CompanyPlay[];
+  dormant: Dormant[];
+  gaps: Gap[];
+  tracked: Array<{ record: TrackedOpportunity; contact: Contact | null; stage: OppStage }>;
+}
+
+interface Brief extends PlayBrief {
+  id: string;
+  title: string;
+}
+
+const PLAY_TONE: Record<PlayKind, string> = { intro: "good", direct: "", expand: "muted-badge", reconnect: "warn", signal: "good" };
+const STAGE_TONE: Record<OppStage, string> = { idea: "muted-badge", contacted: "", replied: "warn", meeting: "good", closed: "muted-badge" };
+
+const PLAY_COLUMNS: Array<Column<CompanyPlay>> = [
+  ["Company", (p) => p.company.name, 28],
+  ["Industry", (p) => p.company.industry, 22],
+  ["Move", (p) => p.kind, 10],
+  ["Contact", (p) => p.person.fullName, 24],
+  ["Contact Role", (p) => p.person.positionPrimary || p.person.positionClean, 28],
+  ["Target", (p) => p.target?.fullName ?? "", 24],
+  ["Target Role", (p) => p.target ? p.target.positionPrimary || p.target.positionClean : "", 28],
+  ["Priority", (p) => p.priority, 9],
+  ["Why", (p) => p.reasons.join("; "), 60],
+  ["LinkedIn Profile", (p) => p.person.profileUrl, 34],
+];
 
 const GAP_COLUMNS: Array<Column<Gap>> = [
   ["Type", (g) => g.kind, 10],
@@ -19,163 +68,462 @@ const GAP_COLUMNS: Array<Column<Gap>> = [
   ["Contacts", (g) => g.contacts, 10],
   ["Recruiters", (g) => g.recruiters, 10],
   ["Decision Makers", (g) => g.decisionMakers, 14],
+  ["Warm", (g) => g.warm, 8],
+  ["Added 30 Days", (g) => g.added30, 12],
   ["Level", (g) => g.level, 8],
+  ["Missing", (g) => g.needs.join(", "), 24],
   ["Advice", (g) => g.advice, 60],
-  ["LinkedIn Search", (g) => g.search, 40],
+  ["Recruiter Search", (g) => g.recruiterSearch, 40],
+  ["Manager Search", (g) => g.managerSearch, 40],
 ];
 
-const PEOPLE_COLUMNS: Array<Column<PersonSuggestion>> = [
-  ["Action", (p) => p.action, 12],
-  ["Full Name", (p) => p.contact.fullName, 24],
-  ["Position", (p) => p.contact.positionPrimary || p.contact.positionClean, 30],
-  ["Company", (p) => p.contact.companyClean, 26],
-  ["Priority", (p) => p.contact.bucket, 9],
-  ["Score", (p) => p.contact.score, 7],
-  ["Reason", (p) => p.reason, 60],
-  ["LinkedIn Profile", (p) => p.contact.profileUrl, 34],
-];
-
-const COMPANY_COLUMNS: Array<Column<CompanySuggestion>> = [
-  ["Company", (s) => s.company.name, 30],
-  ["Industry", (s) => s.company.industry, 24],
-  ["Contacts", (s) => s.company.count, 10],
-  ["Best Entry Point", (s) => s.company.topContact, 26],
-  ["Their Role", (s) => s.company.topRole, 28],
-  ["Reason", (s) => s.reason, 50],
-];
-
-const AI_COMPANY_COLUMNS: Array<Column<SuggestedCompany>> = [
-  ["Company", (s) => s.name, 30],
-  ["Why", (s) => s.why, 60],
-  ["Roles To Connect", (s) => s.roles.join(", "), 40],
-];
-
-function external(href: string, label: string): HTMLElement {
-  return h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label);
+function external(href: string, label: string, className = "button secondary small"): HTMLElement {
+  return h("a", { href, target: "_blank", rel: "noopener noreferrer", class: className }, label, icon("external"));
 }
 
-function head(title: string, ...extra: Array<HTMLElement | null>): HTMLElement {
-  return h("div", { class: "card-head" }, h("h2", {}, title), ...extra);
+function roleOf(c: Contact): string {
+  return c.positionPrimary || c.positionClean;
 }
 
-function gapsCard(ctx: Ctx, gaps: Gap[]): HTMLElement {
-  if (gaps.length === 0) {
-    return card("فجوات الشبكة",
-      h("p", {}, "حدد القطاعات والتخصصات والشركات المستهدفة بصفحة ملفي وأهدافي، وبعدها بتطلعلك الفجوات هون."),
-      h("button", { type: "button", onclick: () => ctx.go("profile") }, "روح لملفي وأهدافي"));
+function sectionHead(id: string, iconName: IconName, title: string, count: number | null, ...extra: Array<HTMLElement | null>): HTMLElement {
+  return h("div", { class: "card-head" },
+    h("h2", { class: "with-icon", id }, icon(iconName), title, count !== null && count > 0 ? h("span", { class: "count-pill" }, fmtNumber(count)) : null),
+    ...extra);
+}
+
+function buildModel(ctx: Ctx): Model {
+  const state = ctx.store.state;
+  const { contacts, companies } = ctx.store.analysis;
+  const today = todayIso();
+  const index = conversationIndex(state.dataset.messages);
+  const history = (c: Pick<Contact, "slug" | "fullName">): StoredMessage[] => index.of(c);
+  const byId = new Map(contacts.map((c) => [c.id, c]));
+  const tracked = Object.values(state.opportunities).map((record) => {
+    const contact = byId.get(record.contactId) ?? null;
+    return { record, contact, stage: effectiveStage(record, contact, contact ? history(contact) : []) };
+  }).sort((a, b) => b.record.updatedAt.localeCompare(a.record.updatedAt));
+  return {
+    contacts,
+    byId,
+    history,
+    signals: opportunitySignals({ contacts, messages: state.dataset.messages, analyses: state.ai.analyses, inbox: state.inbox, today }),
+    plays: companyPlays(contacts, companies, state.profile),
+    dormant: dormantContacts(contacts, history),
+    gaps: networkGaps(contacts, state.profile, today),
+    tracked,
+  };
+}
+
+function titleOf(brief: Omit<Brief, "title" | "id">): string {
+  const p = brief.person.fullName;
+  switch (brief.kind) {
+    case "intro": return `تعريف على ${brief.target?.fullName ?? ""} عن طريق ${p}`;
+    case "direct": return `تواصل مباشر مع ${p}`;
+    case "expand": return `مدخل جديد عن طريق ${p}`;
+    case "reconnect": return `رجّع العلاقة مع ${p}`;
+    case "signal": return `فرصة بالمحادثة مع ${p}`;
   }
-  return h("section", { class: "card" },
-    head("فجوات الشبكة", exportLinks(ctx, "network-gaps", GAP_COLUMNS, () => gaps)),
-    h("p", { class: "muted small" }, "مقارنة بين أهدافك وبين مين بتعرف فعلًا. الأحمر ما في حدا، والأصفر في بس ناقص Recruiter أو صاحب قرار أو العدد قليل."),
-    h("div", { class: "scroll", tabindex: 0, role: "region", "aria-label": "فجوات الشبكة" }, h("table", { class: "grid compact-rows" },
-      h("thead", {}, h("tr", {}, ["النوع", "الهدف", "معارف", "Recruiters", "أصحاب قرار", "الحالة", "شو تعمل", ""].map((t) => h("th", {}, t || h("span", { class: "sr-only" }, "روابط"))))),
-      h("tbody", {}, gaps.map((g) => h("tr", {},
-        h("td", {}, GAP_KIND_LABEL[g.kind]),
-        h("td", { dir: "auto" }, g.target),
-        h("td", {}, g.contacts),
-        h("td", {}, g.recruiters),
-        h("td", {}, g.decisionMakers),
-        h("td", {}, badge(GAP_LEVEL_LABEL[g.level], GAP_TONE[g.level])),
-        h("td", {}, g.advice),
-        h("td", {}, external(g.search, "ابحث على LinkedIn")),
-      ))),
-    )),
-  );
 }
 
-function peopleCard(ctx: Ctx, people: PersonSuggestion[], rerender: () => void): HTMLElement {
-  const list = view.action ? people.filter((p) => p.action === view.action) : people;
-  return h("section", { class: "card" },
-    head("أشخاص تبني علاقة معهم",
-      select([["", "كل الخطوات"], ...(Object.keys(ACTION_LABEL) as ActionKind[]).map((k): [string, string] => [k, ACTION_LABEL[k]])], view.action, (v) => {
-        view.action = v as "" | ActionKind;
-        rerender();
-      }, { "aria-label": "فلترة حسب الخطوة" }),
-      exportLinks(ctx, "suggested-people", PEOPLE_COLUMNS, () => list),
+function brief(kind: PlayKind, id: string, person: Contact, target: Contact | null, company: string): Brief {
+  const base = { kind, person, target, company };
+  return { ...base, id, title: titleOf(base) };
+}
+
+function stageRank(stage: OppStage): number {
+  return OPP_STAGES.indexOf(stage);
+}
+
+function syncTracking(ctx: Ctx, contactId: string, stage: OppStage): void {
+  const status = STAGE_TRACKING[stage];
+  if (!status) return;
+  ctx.store.update((s) => {
+    const current = { ...newTracking(), ...s.tracking[contactId] };
+    if (STATUSES.indexOf(current.status as (typeof STATUSES)[number]) >= STATUSES.indexOf(status as (typeof STATUSES)[number]) && current.status !== "Closed - no fit") return;
+    s.tracking[contactId] = { ...current, status, dateSent: current.dateSent || todayIso() };
+  });
+}
+
+function track(ctx: Ctx, b: Brief, patch: Partial<TrackedOpportunity> = {}): void {
+  ctx.store.update((s) => {
+    const now = new Date().toISOString();
+    const current = s.opportunities[b.id];
+    s.opportunities[b.id] = current
+      ? { ...current, ...patch, updatedAt: now }
+      : newOpportunity({ id: b.id, kind: b.kind, contactId: b.person.id, targetId: b.target?.id ?? "", company: b.company, title: b.title, stage: b.kind === "signal" ? "replied" : "idea", ...patch });
+  }, { recompute: false });
+}
+
+function setStage(ctx: Ctx, record: TrackedOpportunity, stage: OppStage): void {
+  ctx.store.update((s) => {
+    const current = s.opportunities[record.id];
+    if (current) s.opportunities[record.id] = { ...current, stage, updatedAt: new Date().toISOString() };
+  }, { recompute: false });
+  syncTracking(ctx, record.contactId, stage);
+}
+
+function draftOf(ctx: Ctx, b: Brief, lang: Lang): string {
+  const typed = view.texts.get(`${b.id}|${lang}`);
+  if (typed !== undefined) return typed;
+  const saved = ctx.store.state.opportunities[b.id];
+  const stored = lang === "ar" ? saved?.draftAr : saved?.draftEn;
+  return stored || new PlayWriter(ctx.store.state.profile).build(b)[lang];
+}
+
+function composer(ctx: Ctx, m: Model, b: Brief, rerender: () => void): HTMLElement {
+  const lang = view.lang;
+  const saved = ctx.store.state.opportunities[b.id];
+  const area = h("textarea", { rows: 9, dir: lang === "ar" ? "rtl" : "ltr", "aria-label": "نص الرسالة" });
+  area.value = draftOf(ctx, b, lang);
+  area.addEventListener("input", () => view.texts.set(`${b.id}|${lang}`, area.value));
+  const history = m.history(b.person);
+  const thread = threadUrl(history);
+  const profile = profileLink(b.person.profileUrl);
+  const write = async (): Promise<void> => {
+    const out = await runAi(ctx, "الذكاء الاصطناعي بيكتب الرسالة…", (cfg) => generatePlayMessage(b, ctx.store.state.profile, history, cfg));
+    if (!out) return;
+    view.texts.delete(`${b.id}|ar`);
+    view.texts.delete(`${b.id}|en`);
+    track(ctx, b, { draftAr: out.ar, draftEn: out.en, draftModel: out.model });
+    rerender();
+  };
+  const copy = h("button", { type: "button", class: "secondary small" }, icon("copy"), "نسخ");
+  copy.addEventListener("click", () => void copyText(area.value).then((ok) => {
+    copy.lastChild!.textContent = ok ? "انّسخ ✓" : "ما زبط النسخ";
+  }));
+  const keep = (): void => {
+    const other = lang === "ar" ? "en" : "ar";
+    track(ctx, b, { [lang === "ar" ? "draftAr" : "draftEn"]: area.value, [other === "ar" ? "draftAr" : "draftEn"]: draftOf(ctx, b, other) });
+  };
+  const queue = (): void => {
+    keep();
+    queueMessages(ctx, [{ contact: b.person, text: area.value }]);
+  };
+  const sent = (): void => {
+    keep();
+    const record = ctx.store.state.opportunities[b.id];
+    if (record && stageRank(record.stage) < stageRank("contacted")) setStage(ctx, record, "contacted");
+    view.open = "";
+    ctx.toast("انحفظت بمتابعة الفرص. لما يرد، المرحلة بتتحدّث لحالها بعد المزامنة.");
+    rerender();
+  };
+  return h("div", { class: "composer" },
+    h("div", { class: "composer-head" },
+      h("div", { class: "segmented", role: "group", "aria-label": "لغة الرسالة" },
+        (["ar", "en"] as const).map((l) => h("button", { type: "button", "aria-pressed": String(lang === l), onclick: () => { view.texts.set(`${b.id}|${lang}`, area.value); view.lang = l; rerender(); } }, l === "ar" ? "عربي" : "English"))),
+      h("span", { class: "muted small" }, saved?.draftModel ? `مكتوبة بـ ${saved.draftModel}` : "قالب جاهز من ملفك. عدّل عليه أو خلّي الذكاء الاصطناعي يكتبها."),
     ),
-    h("p", { class: "muted small" }, "من شبكتك الحالية: الأعلى نقاطًا، بحد أقصى اثنين من كل شركة. المتابعة للي ما ردوا من أسبوع أو أكثر، والرجوع للي آخر تواصل معهم من 3 شهور أو أكثر."),
-    list.length === 0 ? h("p", { class: "muted" }, "ما في اقتراحات حاليًا") : h("div", { class: "scroll short", tabindex: 0, role: "region", "aria-label": "أشخاص تبني علاقة معهم" }, h("table", { class: "grid" },
-      h("thead", {}, h("tr", {}, ["الشخص", "الخطوة", "ليش", ""].map((t) => h("th", {}, t || h("span", { class: "sr-only" }, "روابط"))))),
-      h("tbody", {}, list.map((p) => {
-        const tr = h("tr", { tabindex: 0 },
-          h("td", {}, h("span", { class: "person" }, avatar(ctx, p.contact), h("span", { class: "person-text" },
-            h("span", { class: "name" }, p.contact.fullName, badge(p.contact.bucket, `bucket-${p.contact.bucket}`)),
-            h("span", { class: "sub", dir: "auto" }, [p.contact.positionPrimary || p.contact.positionClean, p.contact.companyClean].filter(Boolean).join(" · "))))),
-          h("td", {}, badge(ACTION_LABEL[p.action], `action-${p.action}`)),
-          h("td", { class: "muted small" }, p.reason),
-          h("td", {}, linkedinLinks(ctx, p.contact, true)),
+    area,
+    h("div", { class: "row tight wrap" },
+      h("button", { type: "button", class: "secondary small", onclick: () => void write() }, icon("spark"), saved?.draftModel ? "اكتبها من جديد" : "اكتبها بالذكاء الاصطناعي"),
+      copy,
+      b.person.slug ? h("button", { type: "button", class: "secondary small", onclick: queue }, icon("send"), "أرسلها من الإضافة") : null,
+      thread ? external(thread, "افتح المحادثة") : profile ? external(profile, "افتح البروفايل") : null,
+      h("button", { type: "button", class: "small", onclick: sent }, icon("check"), "بعتتها"),
+    ),
+  );
+}
+
+function trackedBadge(m: Model, id: string): HTMLElement | null {
+  const item = m.tracked.find((t) => t.record.id === id);
+  return item ? badge(`بتتابعها: ${OPP_STAGE_LABEL[item.stage]}`, STAGE_TONE[item.stage]) : null;
+}
+
+function actions(ctx: Ctx, m: Model, b: Brief, rerender: () => void, extra: HTMLElement | null = null): HTMLElement {
+  const open = view.open === b.id;
+  const tracked = ctx.store.state.opportunities[b.id];
+  return h("div", { class: "play-actions" },
+    h("div", { class: "row tight wrap" },
+      h("button", { type: "button", class: open ? "small secondary on" : "small", "aria-expanded": String(open), onclick: () => { view.open = open ? "" : b.id; rerender(); } }, icon("pen"), open ? "سكّر الرسالة" : "اكتب الرسالة"),
+      tracked ? null : h("button", { type: "button", class: "secondary small", onclick: () => { track(ctx, b); ctx.toast("انضافت لمتابعة الفرص"); rerender(); } }, icon("plus"), "تابعها"),
+      extra,
+      trackedBadge(m, b.id),
+    ),
+    open ? composer(ctx, m, b, rerender) : null,
+  );
+}
+
+function personChip(ctx: Ctx, c: Contact, note: string, warm: boolean): HTMLElement {
+  return h("button", { type: "button", class: `route-stop ${warm ? "warm" : "cold"}`, onclick: () => openContact(ctx, c.id) },
+    avatar(ctx, c),
+    h("span", { class: "route-text" },
+      h("strong", { dir: "auto" }, c.fullName),
+      h("small", { dir: "auto" }, roleOf(c) || note),
+      h("small", { class: "route-note" }, note)));
+}
+
+function route(ctx: Ctx, p: CompanyPlay): HTMLElement {
+  const me = h("span", { class: "route-stop me" }, h("span", { class: "avatar small", "aria-hidden": "true" }, icon("user")), h("span", { class: "route-text" }, h("strong", {}, "أنت")));
+  const link = (warm: boolean, label: string): HTMLElement => h("span", { class: `route-link ${warm ? "warm" : "cold"}` }, h("span", { class: "route-label" }, label));
+  const personWarm = p.person.history.sentByMe > 0 && p.person.history.received > 0;
+  const steps: HTMLElement[] = [me, link(personWarm, personWarm ? "بتحكوا" : "أول تواصل"), personChip(ctx, p.person, personWarm ? `آخر حكي ${ago(p.person.daysSinceContact)}` : p.person.isRecruiter ? "Recruiter" : "صاحب قرار", personWarm)];
+  if (p.target) steps.push(link(false, "يعرّفك"), personChip(ctx, p.target, p.target.isRecruiter ? "Recruiter" : "صاحب قرار", false));
+  return h("div", { class: "route", role: "group", "aria-label": `طريقك لـ ${p.company.name}` }, steps);
+}
+
+function playSentence(p: CompanyPlay): string {
+  const target = p.target;
+  switch (p.kind) {
+    case "intro": return `اطلب من ${p.person.fullName} يعرّفك على ${target?.fullName ?? ""}${target ? ` (${roleOf(target)})` : ""}.`;
+    case "direct": return p.person.history.received > 0
+      ? `${p.person.fullName} (${p.person.isRecruiter ? "Recruiter" : "صاحب قرار"}) بتحكوا مع بعض. اسأل مباشرة عن فرص ${p.company.name}.`
+      : `راسل ${p.person.fullName} مباشرة واسأل عن فرص ${p.company.name}.`;
+    case "expand": return `اسأل ${p.person.fullName} مين المسؤول عن التوظيف بالفريق التقني.`;
+  }
+}
+
+function playCard(ctx: Ctx, m: Model, p: CompanyPlay, rerender: () => void): HTMLElement {
+  const b = brief(p.kind, p.id, p.person, p.target, p.company.name);
+  return h("li", { class: "play", id: `play-${p.id}` },
+    h("div", { class: "play-head" },
+      h("div", { class: "play-title" },
+        h("strong", { dir: "auto" }, p.company.name),
+        badge(PLAY_LABEL[p.kind], PLAY_TONE[p.kind]),
+        p.targeted ? badge("مستهدفة", "good") : h("span", { class: "muted small" }, p.company.industry)),
+      external(linkedinPeopleSearch(`${p.company.name} Recruiter`), "Recruiters فيها", "small"),
+    ),
+    h("p", { class: "play-move" }, playSentence(p)),
+    route(ctx, p),
+    h("p", { class: "muted small play-why" }, p.reasons.join("، ")),
+    actions(ctx, m, b, rerender),
+  );
+}
+
+function signalsCard(ctx: Ctx, m: Model, rerender: () => void): HTMLElement {
+  return h("section", { class: "card opp-section" },
+    sectionHead("opp-signals", "message", "فرص مفتوحة بمحادثاتك", m.signals.length),
+    h("p", { class: "muted small" }, "محادثات آخر 60 يوم فيها حكي عن وظيفة أو CV أو مقابلة أو ترشيح، أو صنّفها تحليل الذكاء الاصطناعي إنها فرصة. هاي أقرب شي للشغل، فابدأ فيها."),
+    m.signals.length === 0
+      ? h("p", { class: "empty-line" }, "ما لقيت فرص مفتوحة بمحادثات آخر شهرين. الخطط تحت بتساعدك تفتح وحدة.")
+      : h("ul", { class: "signals" }, m.signals.slice(0, Math.max(view.signals, m.signals.findIndex((s) => s.id === view.open) + 1)).map((s) => {
+        const b = s.contact ? brief("signal", s.id, s.contact, null, s.contact.companyClean) : null;
+        return h("li", { class: s.awaitingMe ? "signal hot" : "signal", id: `play-${s.id}` },
+          h("div", { class: "play-head" },
+            h("div", { class: "play-title" },
+              s.contact ? h("button", { type: "button", class: "link", onclick: () => openContact(ctx, s.contact!.id) }, s.name) : h("strong", {}, s.name),
+              s.contact?.companyClean ? h("span", { class: "muted small", dir: "auto" }, s.contact.companyClean) : null,
+              badge(s.source === "ai" ? "حسب تحليل الذكاء الاصطناعي" : "فيها كلمات عن شغل", s.source === "ai" ? "good" : ""),
+              s.awaitingMe ? badge("بانتظار ردّك", "bad") : null),
+            h("span", { class: "muted small" }, ago(daysBetween(s.lastAt.slice(0, 10), todayIso()))),
+          ),
+          s.quote ? h("blockquote", { class: "signal-quote", dir: textDir(s.quote) }, s.quote) : null,
+          h("p", { class: "advice" }, h("strong", {}, "الخطوة الجاية: "), s.nextStep),
+          b ? actions(ctx, m, b, rerender, h("button", { type: "button", class: "secondary small", onclick: () => openConversation(ctx, s.key) }, icon("message"), "افتح المحادثة"))
+            : h("div", { class: "row tight" }, h("button", { type: "button", class: "secondary small", onclick: () => openConversation(ctx, s.key) }, icon("message"), "افتح المحادثة")),
         );
-        const open = (): void => openContact(ctx, p.contact.id);
-        tr.addEventListener("click", open);
-        tr.addEventListener("keydown", (e) => {
-          if (e.target === tr && e.key === "Enter") open();
-        });
-        return tr;
       })),
-    )),
+    m.signals.length > view.signals ? h("div", { class: "row tight" }, h("button", { type: "button", class: "secondary small", onclick: () => { view.signals += SIGNAL_STEP; rerender(); } }, `اعرض أكثر (${fmtNumber(m.signals.length - view.signals)})`)) : null,
   );
 }
 
-function companiesCard(ctx: Ctx, companies: CompanySuggestion[]): HTMLElement {
-  return h("section", { class: "card" },
-    head("شركات تركّز عليها", exportLinks(ctx, "suggested-companies", COMPANY_COLUMNS, () => companies)),
-    h("p", { class: "muted small" }, "شركات بشبكتك من شركاتك أو قطاعاتك المستهدفة، مع أفضل شخص تبدأ فيه."),
-    companies.length === 0 ? h("p", { class: "muted" }, "ما في شركات من قطاعاتك المستهدفة بشبكتك لسا") : h("div", { class: "scroll short", tabindex: 0, role: "region", "aria-label": "شركات من قطاعاتك" }, h("table", { class: "grid compact-rows" },
-      h("thead", {}, h("tr", {}, ["الشركة", "القطاع", "معارف", "أفضل مدخل", "ليش", ""].map((t) => h("th", {}, t || h("span", { class: "sr-only" }, "روابط"))))),
-      h("tbody", {}, companies.map((s) => h("tr", {},
-        h("td", { dir: "auto" }, s.targeted ? h("strong", {}, s.company.name) : s.company.name),
-        h("td", {}, s.company.industry),
-        h("td", {}, s.company.count),
-        h("td", {}, s.company.topContact, h("div", { class: "muted small" }, s.company.topRole)),
-        h("td", {}, s.reason),
-        h("td", {}, external(linkedinPeopleSearch(`${s.company.name} Recruiter`), "Recruiters فيها")),
-      ))),
-    )),
+function playsCard(ctx: Ctx, m: Model, rerender: () => void): HTMLElement {
+  const counts = new Map<PlayFilter, number>([["", m.plays.length]]);
+  for (const p of m.plays) counts.set(p.kind, (counts.get(p.kind) ?? 0) + 1);
+  const list = view.filter ? m.plays.filter((p) => p.kind === view.filter) : m.plays;
+  const filters: Array<[PlayFilter, string]> = [["", "الكل"], ["intro", PLAY_LABEL.intro], ["direct", PLAY_LABEL.direct], ["expand", PLAY_LABEL.expand]];
+  const hasTargets = ctx.store.state.profile.targeting.target_companies.length + ctx.store.state.profile.targeting.target_industries.length > 0;
+  return h("section", { class: "card opp-section" },
+    sectionHead("opp-plays", "building", "خطتك للشركات", m.plays.length, exportLinks(ctx, "company-plays", PLAY_COLUMNS, () => list)),
+    h("p", { class: "muted small" }, "لكل شركة من أهدافك أو قطاعاتك، أقوى حركة ممكنة من شبكتك: إذا في حدا بتحكي معه هناك، اطلب منه يعرّفك على Recruiter أو مدير. إذا لا، راسلهم مباشرة. مرتبة حسب الأولوية."),
+    m.plays.length === 0
+      ? h("p", { class: "empty-line" }, hasTargets ? "ما في شركات من أهدافك بشبكتك لسا. شوف الفجوات تحت عشان تضيف ناس." : "حدد شركاتك وقطاعاتك المستهدفة بملفك عشان تطلعلك الخطط.")
+      : [
+        h("div", { class: "presets", role: "group", "aria-label": "نوع الحركة" }, filters.map(([k, label]) =>
+          h("button", { type: "button", "aria-pressed": String(view.filter === k), onclick: () => { view.filter = k; view.shown = PLAY_STEP; rerender(); } }, label, h("span", { class: "preset-count" }, fmtNumber(counts.get(k) ?? 0))))),
+        h("ul", { class: "plays" }, list.slice(0, view.shown).map((p) => playCard(ctx, m, p, rerender))),
+        list.length > view.shown ? h("div", { class: "row" }, h("button", { type: "button", class: "secondary small", onclick: () => { view.shown += PLAY_STEP; rerender(); } }, `اعرض أكثر (${fmtNumber(list.length - view.shown)})`)) : null,
+      ],
   );
 }
 
-function aiCard(ctx: Ctx, gaps: Gap[]): HTMLElement {
+function boardItem(ctx: Ctx, m: Model, item: Model["tracked"][number], rerender: () => void): HTMLElement {
+  const { record, contact, stage } = item;
+  const target = record.targetId ? m.byId.get(record.targetId) : undefined;
+  const days = daysBetween(record.updatedAt.slice(0, 10), todayIso());
+  const remove = (): void => {
+    ctx.store.update((s) => delete s.opportunities[record.id], { recompute: false });
+    rerender();
+  };
+  const reopen = (): void => {
+    if (!contact) return;
+    view.open = record.id;
+    const section = record.kind === "signal" ? "opp-signals" : record.kind === "reconnect" ? "opp-dormant" : "opp-plays";
+    if (section === "opp-plays") {
+      const index = m.plays.findIndex((p) => p.id === record.id);
+      if (index >= 0) Object.assign(view, { filter: "", shown: Math.max(view.shown, index + 1) });
+    }
+    rerender();
+    requestAnimationFrame(() => document.getElementById(`play-${record.id}`)?.scrollIntoView({ block: "center" }) ?? document.getElementById(section)?.scrollIntoView());
+  };
+  return h("li", { class: "stage-item" },
+    h("div", { class: "stage-top" }, badge(PLAY_LABEL[record.kind], PLAY_TONE[record.kind]), h("span", { class: "muted small" }, days <= 0 ? "اليوم" : ago(days)),
+      h("button", { type: "button", class: "icon-btn", title: "شيلها من المتابعة", "aria-label": `شيل ${record.title} من المتابعة`, onclick: remove }, icon("trash"))),
+    h("strong", { class: "stage-title", dir: "auto" }, record.title),
+    h("span", { class: "muted small", dir: "auto" }, [record.company, target ? `الهدف: ${target.fullName}` : ""].filter(Boolean).join("، ")),
+    contact ? null : h("span", { class: "error-text small" }, "الشخص مش موجود ببياناتك هلأ"),
+    h("div", { class: "row tight wrap stage-tools" },
+      select(OPP_STAGES.map((s): [string, string] => [s, OPP_STAGE_LABEL[s]]), stage, (v) => { setStage(ctx, record, v as OppStage); rerender(); }, { "aria-label": `مرحلة ${record.title}` }),
+      contact ? h("button", { type: "button", class: "link", onclick: reopen }, "الرسالة") : null,
+    ),
+  );
+}
+
+function boardCard(ctx: Ctx, m: Model, rerender: () => void): HTMLElement {
+  const active = m.tracked.filter((t) => t.stage !== "closed");
+  const closed = m.tracked.filter((t) => t.stage === "closed");
+  return h("section", { class: "card opp-section" },
+    sectionHead("opp-board", "check", "متابعة الفرص", active.length),
+    h("p", { class: "muted small" }, "كل حركة بتختارها بتنحفظ هون. المرحلة بتتقدّم لحالها من المزامنة: لما تبعت بتصير «تواصلت»، ولما يردّوا بتصير «ردّوا». المقابلة أو الترشيح حطها بإيدك، وبتنعكس على قمع التواصل بصفحة اليوم."),
+    m.tracked.length === 0
+      ? h("p", { class: "empty-line" }, "لسا ما في فرص بتتابعها. اضغط «تابعها» أو «بعتتها» على أي حركة تحت أو فوق.")
+      : [
+        h("div", { class: "stage-board" }, BOARD_STAGES.map((stage) => {
+          const items = active.filter((t) => t.stage === stage);
+          return h("section", { class: `stage-col ${stage}`, "aria-label": OPP_STAGE_LABEL[stage] },
+            h("h3", {}, OPP_STAGE_LABEL[stage], h("span", { class: "count-pill" }, fmtNumber(items.length))),
+            items.length === 0 ? h("p", { class: "muted small stage-empty" }, "فاضية") : h("ul", { class: "stage-list" }, items.map((t) => boardItem(ctx, m, t, rerender))));
+        })),
+        closed.length > 0 ? h("div", { class: "row" },
+          h("button", { type: "button", class: "link", "aria-expanded": String(view.closed), onclick: () => { view.closed = !view.closed; rerender(); } }, view.closed ? "خبّي اللي انتهت" : `اعرض اللي انتهت (${fmtNumber(closed.length)})`)) : null,
+        view.closed && closed.length > 0 ? h("ul", { class: "stage-list closed" }, closed.map((t) => boardItem(ctx, m, t, rerender))) : null,
+      ],
+  );
+}
+
+function dormantCard(ctx: Ctx, m: Model, rerender: () => void): HTMLElement {
+  return h("section", { class: "card opp-section" },
+    sectionHead("opp-dormant", "refresh", "علاقات نايمة بتستاهل ترجعلها", m.dormant.length),
+    h("p", { class: "muted small" }, "ناس مهمين (أولوية A أو B أو Recruiters) كان بينكم حكي من الطرفين، وانقطع من أكثر من 3 شهور. علاقة قديمة أسهل بكثير من بداية جديدة."),
+    m.dormant.length === 0
+      ? h("p", { class: "empty-line" }, "ما في علاقات مهمة نايمة. ممتاز.")
+      : h("ul", { class: "dormant" }, m.dormant.slice(0, Math.max(view.dormant, m.dormant.findIndex((d) => d.id === view.open) + 1)).map((d) => {
+        const c = d.contact;
+        const b = brief("reconnect", d.id, c, null, c.companyClean);
+        return h("li", { class: "dormant-item", id: `play-${d.id}` },
+          h("button", { type: "button", class: "task-main", onclick: () => openContact(ctx, c.id) },
+            avatar(ctx, c),
+            h("span", { class: "task-text" },
+              h("span", { class: "task-name" }, c.fullName, h("span", { class: `badge bucket-${c.bucket}` }, c.bucket), c.isRecruiter ? badge("Recruiter", "") : null),
+              h("span", { class: "task-sub", dir: "auto" }, [roleOf(c), c.companyClean].filter(Boolean).join("، ")),
+              h("span", { class: "task-note" }, `آخر حكي ${ago(c.daysSinceContact)}`, d.lastText ? h("span", { dir: textDir(d.lastText) }, ` «${d.lastText.slice(0, 110)}${d.lastText.length > 110 ? "…" : ""}»`) : null))),
+          actions(ctx, m, b, rerender),
+        );
+      })),
+    m.dormant.length > view.dormant ? h("div", { class: "row tight" }, h("button", { type: "button", class: "secondary small", onclick: () => { view.dormant += DORMANT_STEP; rerender(); } }, `اعرض أكثر (${fmtNumber(m.dormant.length - view.dormant)})`)) : null,
+  );
+}
+
+function meter(count: number): HTMLElement {
+  const filled = Math.min(count, WEAK_BELOW);
+  return h("span", { class: "seg-meter", role: "img", "aria-label": `${fmtNumber(count)} من ${WEAK_BELOW} على الأقل` },
+    Array.from({ length: WEAK_BELOW }, (_, i) => h("span", { class: i < filled ? "on" : "" })));
+}
+
+function need(label: string, value: string, ok: boolean): HTMLElement {
+  return h("span", { class: `need ${ok ? "ok" : "miss"}` }, h("span", { "aria-hidden": "true" }, ok ? "✓" : "✕"), h("span", {}, label), h("bdi", {}, value));
+}
+
+function gapRow(ctx: Ctx, g: Gap): HTMLElement {
+  const hr = g.kind === "function" && g.target === "HR & Recruiting";
+  const showRecruiter = g.kind !== "function" || hr;
+  return h("li", { class: `gap-row ${g.level}` },
+    h("div", { class: "gap-main" },
+      h("div", { class: "gap-name" }, badge(GAP_LEVEL_LABEL[g.level], g.level === "none" ? "bad" : g.level === "weak" ? "warn" : "good"), h("strong", { dir: "auto" }, g.target), h("span", { class: "muted small" }, GAP_KIND_LABEL[g.kind])),
+      h("div", { class: "gap-needs" },
+        h("span", { class: `need ${g.contacts >= WEAK_BELOW ? "ok" : "miss"}` }, meter(g.contacts), h("bdi", {}, `${fmtNumber(g.contacts)} شخص`)),
+        showRecruiter && !hr ? need("Recruiter", fmtNumber(g.recruiters), g.recruiters > 0) : null,
+        hr ? null : need("مدير بالمجال", fmtNumber(g.decisionMakers), g.decisionMakers > 0),
+        g.warm > 0 ? h("span", { class: "need ok" }, h("bdi", {}, `${fmtNumber(g.warm)} بتحكي معهم`)) : null,
+        g.added30 > 0 ? h("span", { class: "need grow" }, h("bdi", {}, `+${fmtNumber(g.added30)} آخر 30 يوم`)) : null,
+      ),
+      h("p", { class: "small gap-advice" }, g.advice),
+    ),
+    h("div", { class: "row tight wrap gap-actions" },
+      showRecruiter && (g.needs.includes("recruiter") || g.needs.includes("people") || hr) ? external(g.recruiterSearch, "دوّر على Recruiters") : null,
+      !hr && (g.needs.includes("manager") || g.needs.includes("people")) ? external(g.managerSearch, "دوّر على مدراء") : null,
+      g.best ? h("button", { type: "button", class: "secondary small", onclick: () => openContact(ctx, g.best!.id) }, `ابدأ بـ ${g.best.fullName}`) : null,
+    ),
+  );
+}
+
+function gapsCard(ctx: Ctx, m: Model): HTMLElement {
+  const open = m.gaps.filter((g) => g.level !== "ok");
+  const ok = m.gaps.filter((g) => g.level === "ok");
+  if (m.gaps.length === 0) {
+    return h("section", { class: "card opp-section" },
+      sectionHead("opp-gaps", "target", "فجوات أهدافك", null),
+      h("p", { class: "empty-line" }, "حدد القطاعات والتخصصات والشركات المستهدفة بصفحة ملفي وأهدافي، وبعدها بتطلعلك الفجوات وكيف تسدها."),
+      h("div", { class: "row" }, h("button", { type: "button", onclick: () => ctx.go("profile") }, "روح لملفي وأهدافي")));
+  }
+  return h("section", { class: "card opp-section" },
+    sectionHead("opp-gaps", "target", "فجوات أهدافك وكيف تسدها", open.length, exportLinks(ctx, "network-gaps", GAP_COLUMNS, () => m.gaps)),
+    h("p", { class: "muted small" }, "لكل هدف: كم شخص بتعرف (5 على الأقل عشان يكون في أكثر من مدخل)، وهل في Recruiter ومدير بمجالك. البحث جاهز بالمسمى والمدينة، والرقم الأخضر بيقيس كم انضاف آخر 30 يوم عشان تشوف الفجوة عم تسكر."),
+    open.length === 0 ? h("p", { class: "empty-line" }, "كل أهدافك فيها ناس كفاية و Recruiters ومدراء.") : h("ul", { class: "gap-rows" }, open.map((g) => gapRow(ctx, g))),
+    ok.length > 0 ? h("details", { class: "gap-ok" }, h("summary", {}, `أهداف تغطيتها منيحة (${fmtNumber(ok.length)})`), h("ul", { class: "gap-rows" }, ok.map((g) => gapRow(ctx, g)))) : null,
+  );
+}
+
+function planCard(ctx: Ctx, m: Model): HTMLElement {
   const state = ctx.store.state;
   const result = state.ai.suggestions;
   const run = async (): Promise<void> => {
     const { contacts, companies } = ctx.store.analysis;
-    const out = await runAi(ctx, "الذكاء الاصطناعي بيدور على فرص…", (cfg) => suggestNetworkMoves(state.profile, contacts, companies, gaps, cfg));
+    const out = await runAi(ctx, "الذكاء الاصطناعي بيجهّز خطة الأسبوع…", (cfg) => suggestNetworkMoves(state.profile, contacts, companies, { gaps: m.gaps, plays: m.plays, dormant: m.dormant, signals: m.signals }, cfg));
     if (out) ctx.store.update((s) => (s.ai.suggestions = out), { recompute: false });
   };
   const location = state.profile.me.location.split(",")[0]?.trim() ?? "";
-  return h("section", { class: "card" },
-    head("اقتراحات الذكاء الاصطناعي",
-      h("button", { type: "button", class: "secondary", onclick: () => void run() }, result ? "اقترح من جديد" : "اقترح شركات وأشخاص"),
-      result ? exportLinks(ctx, "ai-suggested-companies", AI_COMPANY_COLUMNS, () => result.companies) : null,
-    ),
-    h("p", { class: "muted small" }, "بيتبعت لـ OpenAI: بروفايلك المهني وأهدافك، وأسماء أكثر الشركات بشبكتك وعددهم، والفجوات. ما بتنبعت أسماء أشخاص. تأكد من أي شركة قبل ما تعتمد عليها."),
+  return h("section", { class: "card opp-section" },
+    sectionHead("opp-plan", "spark", "خطة الأسبوع بالذكاء الاصطناعي", null,
+      h("button", { type: "button", class: result ? "secondary" : "", onclick: () => void run() }, icon("spark"), result ? "جهّز خطة جديدة" : "جهّز خطة الأسبوع")),
+    h("p", { class: "muted small" }, "بياخد الفرص والخطط والفجوات اللي فوق، وبرتبلك 5 خطوات بأسماء حقيقية، وبيقترح شركات من برا شبكتك. بيتبعت لـ OpenAI: ملفك وأهدافك، وأسماء ومسميات الأشخاص اللي بالخطط (بدون رسائلهم)، وأرقام شبكتك."),
     result ? h("div", { class: "ai-suggestions" },
-      h("p", { class: "muted small" }, `آخر اقتراح: ${result.generatedAt.slice(0, 16).replace("T", " ")} · ${result.model}`),
-      result.actions.length > 0 ? h("div", {}, h("h3", {}, "خطوات هالأسبوع"), h("ol", {}, result.actions.map((a) => h("li", {}, a)))) : null,
-      result.companies.length > 0 ? h("div", {}, h("h3", {}, "شركات"), h("ul", { class: "suggest-list" }, result.companies.map((s) => h("li", {},
+      h("p", { class: "muted small" }, `آخر خطة: ${result.generatedAt.slice(0, 16).replace("T", " ")}، ${result.model}`),
+      result.actions.length > 0 ? h("ol", { class: "plan-steps" }, result.actions.map((a) => h("li", { dir: "auto" }, a))) : null,
+      result.companies.length > 0 ? h("div", {}, h("h3", {}, "شركات برا شبكتك"), h("ul", { class: "suggest-list" }, result.companies.map((s) => h("li", {},
         h("strong", { dir: "auto" }, s.name), " ", h("span", { class: "muted" }, s.why),
         h("div", { class: "row tight wrap small" },
-          external(linkedinCompanySearch(s.name), "الشركة على LinkedIn"),
-          ...s.roles.map((role) => external(linkedinPeopleSearch(`${role} ${s.name}`), role)),
+          external(linkedinCompanySearch(s.name), "الشركة على LinkedIn", "small"),
+          ...s.roles.map((role) => external(linkedinPeopleSearch(`${role} ${s.name}`), role, "small")),
         ),
       )))) : null,
-      result.people.length > 0 ? h("div", {}, h("h3", {}, "أنواع أشخاص تضيفهم"), h("ul", { class: "suggest-list" }, result.people.map((p) => h("li", {},
+      result.people.length > 0 ? h("div", {}, h("h3", {}, "مين تضيف"), h("ul", { class: "suggest-list" }, result.people.map((p) => h("li", {},
         h("strong", { dir: "auto" }, p.title), " ", h("span", { class: "muted" }, p.why), " ",
-        external(linkedinPeopleSearch([p.title, location].filter(Boolean).join(" ")), "ابحث"),
+        external(linkedinPeopleSearch([p.title, location].filter(Boolean).join(" ")), "ابحث", "small"),
       )))) : null,
-    ) : h("p", { class: "muted" }, "اضغط الزر عشان يقترح شركات جديدة مش بشبكتك، وأنواع ناس تضيفهم، وخطوات لهالأسبوع."),
+    ) : h("p", { class: "empty-line" }, "اضغط الزر عشان تطلعلك 5 خطوات لهالأسبوع مبنية على شبكتك الحقيقية."),
+  );
+}
+
+function jump(id: string): void {
+  document.getElementById(id)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+}
+
+function summary(m: Model): HTMLElement {
+  const active = m.tracked.filter((t) => t.stage !== "closed");
+  const intro = m.plays.filter((p) => p.kind === "intro").length;
+  const waiting = m.signals.filter((s) => s.awaitingMe).length;
+  const open = m.gaps.filter((g) => g.level !== "ok");
+  const tile = (id: string, label: string, value: number, note: string, tone = ""): HTMLElement =>
+    h("button", { type: "button", class: `kpi pulse clickable ${tone}`, onclick: () => jump(id) }, h("span", { class: "pulse-label" }, label), h("strong", {}, fmtNumber(value)), h("small", {}, note));
+  return h("div", { class: "kpis opp-summary" },
+    tile("opp-signals", "فرص بمحادثاتك", m.signals.length, waiting > 0 ? `${fmtNumber(waiting)} بستنوا ردّك` : "بآخر 60 يوم", waiting > 0 ? "hot" : ""),
+    tile("opp-plays", "خطط شركات", m.plays.length, intro > 0 ? `${fmtNumber(intro)} فيها حدا بيعرّفك` : "تواصل مباشر أو توسيع"),
+    tile("opp-board", "بتتابعها", active.length, active.length > 0 ? `${fmtNumber(active.filter((t) => t.stage === "replied" || t.stage === "meeting").length)} ردّوا أو أكثر` : "اختار حركة وابدأ"),
+    tile("opp-dormant", "علاقات نايمة", m.dormant.length, "مهمين وانقطع الحكي"),
+    tile("opp-gaps", "أهداف ناقصة", open.length, m.gaps.length > 0 ? `من ${fmtNumber(m.gaps.length)} هدف` : "حدد أهدافك", open.some((g) => g.level === "none") ? "warn" : ""),
   );
 }
 
 export function renderOpportunities(ctx: Ctx, rerender: () => void): HTMLElement {
   if (!ctx.store.hasData) return noData(ctx);
-  const { contacts, companies } = ctx.store.analysis;
-  const profile = ctx.store.state.profile;
-  const gaps = networkGaps(contacts, profile);
-  return h("div", { class: "view" },
-    peopleCard(ctx, suggestPeople(contacts), rerender),
-    gapsCard(ctx, gaps),
-    companiesCard(ctx, suggestCompanies(companies, profile)),
-    aiCard(ctx, gaps),
+  const m = buildModel(ctx);
+  return h("div", { class: "view opportunities" },
+    summary(m),
+    signalsCard(ctx, m, rerender),
+    playsCard(ctx, m, rerender),
+    boardCard(ctx, m, rerender),
+    dormantCard(ctx, m, rerender),
+    gapsCard(ctx, m),
+    planCard(ctx, m),
   );
 }

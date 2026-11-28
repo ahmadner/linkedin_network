@@ -2,7 +2,8 @@ import { FUNCTION_LABELS, INDUSTRY_LABELS, SENIORITY_LABELS } from "../core/clas
 import { clip } from "../core/messages";
 import { asRecord, asString, asStringList } from "../core/profile";
 import { TEMPLATE_PURPOSE, type TemplateExtra, type TemplateId } from "../core/templates";
-import type { Gap } from "../core/opportunities";
+import type { CompanyPlay, Dormant, Gap, Signal } from "../core/opportunities";
+import { PLAY_PURPOSE, type PlayBrief } from "../core/plays";
 import { STAGES, TONES } from "../core/conversation";
 import type { AiClassification, AiMessage, AiSuggestions, AiTemplate, CompanyRow, Contact, ConversationAnalysis, ConversationStage, ConversationTone, MessageSet, Profile, StoredMessage } from "../core/types";
 import { chatJson, type AiConfig } from "./openai";
@@ -176,25 +177,67 @@ export async function analyzeConversation(contact: ConversationPartner, profile:
   };
 }
 
-const SUGGEST_SYSTEM = [
-  "You are a career networking advisor. The input describes the user, their goals, and a summary of their current LinkedIn network and its gaps.",
-  "Suggest real, well-known employers that fit the user's target roles, industries and location (or that hire remotely in their region), favouring ones where the network is thin or empty. Never invent companies; if unsure, suggest fewer.",
-  "Also suggest the types of people (job titles) the user should connect with, and a short list of concrete actions for this week.",
-  "Write every 'why' and every action in natural Levantine (Jordanian) Arabic, one short sentence each. Keep company names and job titles in English.",
-  "Return a JSON object: {\"companies\": [{\"name\": string, \"why\": string, \"roles\": [string]}], \"people\": [{\"title\": string, \"why\": string}], \"actions\": [string]} with at most 12 companies, 8 people types and 6 actions.",
+const PLAY_SYSTEM = [
+  NAME_RULE,
+  "You write one LinkedIn direct message for the user described in the input, for the purpose given.",
+  "Arabic text must be natural Levantine (Jordanian) Arabic as people write on LinkedIn, not formal MSA, and not a literal translation of the English.",
+  "Be short and specific: at most 90 words per language. Use only facts given in the input. Never invent openings, mutual friends, past conversations, numbers or promises.",
+  "If a target colleague is given, name them and their role. If the conversation history shows they spoke before, continue from it naturally.",
+  "Include the CV link only if it is given and the purpose is about a job.",
+  "Return a JSON object with exactly these string keys: ar, en.",
 ].join(" ");
 
-export async function suggestNetworkMoves(profile: Profile, contacts: Contact[], companies: CompanyRow[], gaps: Gap[], cfg: AiConfig): Promise<AiSuggestions> {
+export async function generatePlayMessage(brief: PlayBrief, profile: Profile, history: StoredMessage[], cfg: AiConfig): Promise<{ ar: string; en: string; model: string }> {
+  const limit = profile.messaging.message_char_limit;
+  const person = brief.person;
+  const input = {
+    purpose: PLAY_PURPOSE[brief.kind],
+    me: myFacts(profile),
+    recipient: { first_name: person.greetingName, role: person.positionPrimary || person.positionClean, company: person.companyClean || brief.company, seniority: person.seniority },
+    target_colleague: brief.target ? { name: brief.target.fullName, role: brief.target.positionPrimary || brief.target.positionClean } : null,
+    history: { spoke_before: person.contactedBefore, days_since_last_contact: person.daysSinceContact, recent_conversation: conversationExcerpt(history) },
+    limits: { message_chars: limit },
+  };
+  const { data, model } = await chatJson(cfg, PLAY_SYSTEM, JSON.stringify(input));
+  const raw = asRecord(data);
+  const ar = clip(asString(raw.ar, 8000).trim(), limit);
+  const en = clip(asString(raw.en, 8000).trim(), limit);
+  if (!ar && !en) throw new Error("The model returned an empty message");
+  return { ar, en, model };
+}
+
+const SUGGEST_SYSTEM = [
+  "You are a career networking coach. The input describes the user, their goals, their LinkedIn network, its gaps, and concrete moves already found in the network: company plays (intro = ask a warm contact to introduce the user to a hiring person; direct = message a recruiter or manager; expand = ask the only contact who handles hiring), dormant valuable contacts and live opportunity conversations.",
+  "Write a plan for this week: 5 actions, ordered by expected impact on getting the user hired. Each action names the exact person and company from the input when one exists, says what to do, and why in a short clause. Prefer live opportunities first, then intro plays at target companies, then direct plays, then closing the biggest gap.",
+  "Also suggest real, well-known employers outside the network that fit the user's target roles, industries and location (or hire remotely in their region). Never invent companies; if unsure, suggest fewer. And suggest the types of people (job titles) to connect with.",
+  "Write every action and every 'why' in natural Levantine (Jordanian) Arabic. Keep person names, company names and job titles as given.",
+  "Return a JSON object: {\"actions\": [string], \"companies\": [{\"name\": string, \"why\": string, \"roles\": [string]}], \"people\": [{\"title\": string, \"why\": string}]} with exactly 5 actions, at most 10 companies and 6 people types.",
+].join(" ");
+
+export interface NetworkMoves {
+  gaps: Gap[];
+  plays: CompanyPlay[];
+  dormant: Dormant[];
+  signals: Signal[];
+}
+
+export async function suggestNetworkMoves(profile: Profile, contacts: Contact[], companies: CompanyRow[], moves: NetworkMoves, cfg: AiConfig): Promise<AiSuggestions> {
   const industries = new Map<string, number>();
   for (const c of contacts) industries.set(c.industry, (industries.get(c.industry) ?? 0) + 1);
+  const who = (c: Contact | null): Record<string, string> | null => (c ? { name: c.fullName, role: c.positionPrimary || c.positionClean } : null);
   const input = {
     me: { ...myFacts(profile), location: profile.me.location },
     goals: { target_industries: profile.targeting.target_industries, target_functions: profile.targeting.target_functions, target_companies: profile.targeting.target_companies },
     network: {
       size: contacts.length,
       industries: [...industries].sort((a, b) => b[1] - a[1]).slice(0, 12),
-      top_companies: companies.slice(0, 40).map((r) => ({ name: r.name, contacts: r.count, has_recruiter: r.hasRecruiter })),
-      gaps: gaps.map((g) => ({ kind: g.kind, target: g.target, level: g.level, contacts: g.contacts })),
+      top_companies: companies.slice(0, 30).map((r) => ({ name: r.name, contacts: r.count, has_recruiter: r.hasRecruiter })),
+      gaps: moves.gaps.filter((g) => g.level !== "ok").map((g) => ({ kind: g.kind, target: g.target, contacts: g.contacts, missing: g.needs })),
+    },
+    moves: {
+      live_opportunities: moves.signals.slice(0, 5).map((s) => ({ name: s.name, company: s.contact?.companyClean ?? "", waiting_for_my_reply: s.awaitingMe })),
+      company_plays: moves.plays.slice(0, 8).map((p) => ({ company: p.company.name, play: p.kind, contact: who(p.person), target: who(p.target), target_company: p.targeted })),
+      dormant: moves.dormant.slice(0, 4).map((d) => ({ ...who(d.contact), company: d.contact.companyClean, days_since_last_contact: d.contact.daysSinceContact })),
     },
   };
   const { data, model } = await chatJson(cfg, SUGGEST_SYSTEM, JSON.stringify(input));
@@ -206,14 +249,14 @@ export async function suggestNetworkMoves(profile: Profile, contacts: Contact[],
     companies: list(raw.companies).map((x) => {
       const r = asRecord(x);
       return { name: asString(r.name, 120).trim(), why: asString(r.why, 400).trim(), roles: asStringList(r.roles, 6) };
-    }).filter((x) => x.name).slice(0, 12),
+    }).filter((x) => x.name).slice(0, 10),
     people: list(raw.people).map((x) => {
       const r = asRecord(x);
       return { title: asString(r.title, 120).trim(), why: asString(r.why, 400).trim() };
-    }).filter((x) => x.title).slice(0, 8),
-    actions: asStringList(raw.actions, 6),
+    }).filter((x) => x.title).slice(0, 6),
+    actions: asStringList(raw.actions, 5).map((a) => a.trim()).filter(Boolean),
   };
-  if (result.companies.length === 0 && result.people.length === 0) throw new Error("The model returned no suggestions");
+  if (result.actions.length === 0 && result.companies.length === 0) throw new Error("The model returned no suggestions");
   return result;
 }
 

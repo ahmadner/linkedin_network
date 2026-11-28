@@ -2,8 +2,9 @@ import type { Draft, Post } from "./content";
 import { daysBetween } from "./dates";
 import { awaitingMe, REPLIED_STATUSES, SENT_STATUSES } from "./history";
 import { conversations, partyKey } from "./inbox";
-import { networkGaps, suggestPeople, type Gap, type PersonSuggestion } from "./opportunities";
-import type { Contact, Profile, StoredMessage } from "./types";
+import type { InboxOverride } from "./inbox";
+import { networkGaps, opportunitySignals, suggestPeople, type Gap, type PersonSuggestion } from "./opportunities";
+import type { Contact, ConversationAnalysis, Profile, StoredMessage } from "./types";
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -23,7 +24,7 @@ export const AGE_BANDS: AgeBand[] = ["0-2", "3-7", "8-30", "31-90", "90+"];
 export type FunnelStageKey = "priority" | "contacted" | "replied" | "converted";
 export type Bottleneck = Exclude<FunnelStageKey, "priority">;
 
-export type StepKind = "profile" | "reply" | "post_due" | "sync" | "follow_up" | "post" | "gap" | "start" | "close_stale";
+export type StepKind = "opportunity" | "profile" | "reply" | "post_due" | "sync" | "follow_up" | "post" | "gap" | "start" | "close_stale";
 
 export interface InsightInput {
   contacts: Contact[];
@@ -34,6 +35,8 @@ export interface InsightInput {
   profile: Profile;
   dataAt: string;
   today: string;
+  analyses?: Record<string, ConversationAnalysis>;
+  inbox?: Record<string, InboxOverride>;
 }
 
 export interface WeekPoint {
@@ -135,6 +138,7 @@ export interface Insights {
   coverage: Coverage;
   followUps: PersonSuggestion[];
   starts: PersonSuggestion[];
+  opportunities: number;
   dataAgeDays: number | null;
   steps: Step[];
 }
@@ -369,8 +373,8 @@ export function contentPulse(posts: Post[], drafts: Draft[], postsPerWeek: numbe
   };
 }
 
-export function targetCoverage(contacts: Contact[], profile: Profile): Coverage {
-  const gaps = networkGaps(contacts, profile);
+export function targetCoverage(contacts: Contact[], profile: Profile, today?: string): Coverage {
+  const gaps = networkGaps(contacts, profile, today);
   const count = (level: Gap["level"]): number => gaps.filter((g) => g.level === level).length;
   return { total: gaps.length, none: count("none"), weak: count("weak"), ok: count("ok"), gaps };
 }
@@ -392,6 +396,7 @@ export function nextSteps(i: Omit<Insights, "steps">, profile: Profile): Step[] 
   const add = (kind: StepKind, priority: number, count: number): void => {
     if (count > 0) steps.push({ kind, priority, count });
   };
+  add("opportunity", 98, i.opportunities);
   if (!profileReady(profile)) add("profile", 95, 1);
   add("reply", i.backlog.freshImportant > 0 ? 100 : 85, i.backlog.fresh);
   add("post_due", 90, i.content.due);
@@ -406,7 +411,7 @@ export function nextSteps(i: Omit<Insights, "steps">, profile: Profile): Step[] 
 }
 
 export function buildInsights(input: InsightInput): Insights {
-  const { contacts, messages, posts, drafts, postsPerWeek, profile, dataAt, today } = input;
+  const { contacts, messages, posts, drafts, postsPerWeek, profile, dataAt, today, analyses = {}, inbox = {} } = input;
   const suggestions = suggestPeople(contacts, 200).filter((s) => !awaitingMe(s.contact));
   const base: Omit<Insights, "steps"> = {
     weeks: weeklyPulse(messages, posts, today),
@@ -416,9 +421,10 @@ export function buildInsights(input: InsightInput): Insights {
     growth: networkGrowthSplit(contacts, today),
     funnel: outreachFunnel(contacts),
     content: contentPulse(posts, drafts, postsPerWeek, today),
-    coverage: targetCoverage(contacts, profile),
+    coverage: targetCoverage(contacts, profile, today),
     followUps: suggestions.filter((s) => s.action === "follow_up"),
     starts: suggestions.filter((s) => s.action === "start" || s.action === "reconnect"),
+    opportunities: opportunitySignals({ contacts, messages, analyses, inbox, today }).length,
     dataAgeDays: dataAt ? Math.max(0, daysBetween(dataAt.slice(0, 10), today)) : null,
   };
   return { ...base, steps: nextSteps(base, profile) };
