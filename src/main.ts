@@ -8,6 +8,7 @@ import { fmtNumber, h, replace } from "./ui/dom";
 import { icon, type IconName } from "./ui/icons";
 import { Store } from "./ui/store";
 import { applyTheme, themeToggle } from "./ui/theme";
+import { renderAbout } from "./ui/views/about";
 import { renderAi } from "./ui/views/ai";
 import { renderCompanies } from "./ui/views/companies";
 import { contentBadge, renderContent } from "./ui/views/content";
@@ -52,6 +53,9 @@ const GROUPS: Array<[string, Page[]]> = [
     { id: "data", label: "البيانات والمزامنة", icon: "database", intro: "ارفع ملف الـ Export، اعمل مزامنة، أو احفظ واسترجع شغلك." },
     { id: "profile", label: "ملفي وأهدافي", icon: "user", intro: "معلوماتك وأهدافك. منها بتنكتب الرسائل وبتنحسب الأولويات." },
     { id: "ai", label: "الذكاء الاصطناعي", icon: "spark", intro: "مفتاح OpenAI والموديل، وكتابة الرسائل لمجموعة أشخاص مرة وحدة." },
+  ]],
+  ["", [
+    { id: "about", label: "عن الأداة", icon: "info", intro: "شو بتعمل الأداة، ومين طورها." },
   ]],
 ];
 
@@ -175,6 +179,7 @@ async function boot(): Promise<void> {
         case "profile": return renderProfile(ctx);
         case "ai": return renderAi(ctx);
         case "quality": return renderQuality(ctx);
+        case "about": return renderAbout();
       }
     })();
     replace(main, view);
