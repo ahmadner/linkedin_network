@@ -1,3 +1,4 @@
+import { localDay } from "./dates";
 import { REPLIED_STATUSES, SENT_STATUSES } from "./history";
 import type { Contact, StoredMessage } from "./types";
 
@@ -47,7 +48,13 @@ function monthsBetween(first: string, last: string): string[] {
   return out;
 }
 
-export function networkGrowth(contacts: Contact[], lastMonths = 36): MonthPoint[] {
+function lastMonth(months: string[], today: string): string {
+  const last = months[months.length - 1]!;
+  const current = today.slice(0, 7);
+  return current > last ? current : last;
+}
+
+export function networkGrowth(contacts: Contact[], lastMonths = 36, today = ""): MonthPoint[] {
   const perMonth = new Map<string, number>();
   for (const c of contacts) {
     if (!c.connectedDate || !MONTH_RE.test(c.connectedDate)) continue;
@@ -56,7 +63,7 @@ export function networkGrowth(contacts: Contact[], lastMonths = 36): MonthPoint[
   }
   if (perMonth.size === 0) return [];
   const months = [...perMonth.keys()].sort();
-  const all = monthsBetween(months[0]!, months[months.length - 1]!);
+  const all = monthsBetween(months[0]!, lastMonth(months, today));
   let total = 0;
   const points = all.map((month) => {
     const added = perMonth.get(month) ?? 0;
@@ -66,11 +73,11 @@ export function networkGrowth(contacts: Contact[], lastMonths = 36): MonthPoint[
   return points.slice(-lastMonths);
 }
 
-export function messageActivity(messages: StoredMessage[], lastMonths = 18): ActivityPoint[] {
+export function messageActivity(messages: StoredMessage[], lastMonths = 18, today = ""): ActivityPoint[] {
   const perMonth = new Map<string, ActivityPoint>();
   for (const m of messages) {
     if (!MONTH_RE.test(m.at)) continue;
-    const month = m.at.slice(0, 7);
+    const month = localDay(m.at).slice(0, 7);
     let point = perMonth.get(month);
     if (!point) {
       point = { month, sent: 0, received: 0 };
@@ -81,7 +88,7 @@ export function messageActivity(messages: StoredMessage[], lastMonths = 18): Act
   }
   if (perMonth.size === 0) return [];
   const months = [...perMonth.keys()].sort();
-  return monthsBetween(months[0]!, months[months.length - 1]!)
+  return monthsBetween(months[0]!, lastMonth(months, today))
     .map((month) => perMonth.get(month) ?? { month, sent: 0, received: 0 })
     .slice(-lastMonths);
 }
