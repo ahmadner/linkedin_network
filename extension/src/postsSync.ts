@@ -97,10 +97,13 @@ async function collect(job: PostsJob, tabId: number): Promise<void> {
 
 export async function runPostsJob(): Promise<void> {
   if (running) return;
-  const job = await loadPostsJob();
-  if (!job || job.state !== "running") return;
   running = true;
   cancelRequested = false;
+  const job = await loadPostsJob().catch(() => null);
+  if (!job || job.state !== "running") {
+    running = false;
+    return;
+  }
   try {
     const tabId = await linkedinTab(FEED_URL, "posts");
     if (!job.owner.memberId) {

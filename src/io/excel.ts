@@ -308,7 +308,7 @@ function cellText(value: unknown): string {
   return value === null || value === undefined ? "" : String(value);
 }
 
-export async function readTrackingWorkbook(buffer: ArrayBuffer): Promise<ImportResult<Map<string, TrackingValues>>> {
+export async function readTrackingWorkbook(buffer: ArrayBuffer, ids?: ReadonlyMap<string, string>): Promise<ImportResult<Map<string, TrackingValues>>> {
   const { default: ExcelJS } = await import("exceljs");
   const wb = new ExcelJS.Workbook();
   try {
@@ -323,7 +323,7 @@ export async function readTrackingWorkbook(buffer: ArrayBuffer): Promise<ImportR
   const header = read(1).map((v) => v.trim());
   const rows: string[][] = [];
   for (let n = 2; n <= ws.rowCount; n += 1) rows.push(read(n));
-  return parseTrackingRows(header, rows);
+  return parseTrackingRows(header, rows, ids);
 }
 
 export async function trackingTemplateWorkbook(contacts: Contact[]): Promise<ArrayBuffer> {

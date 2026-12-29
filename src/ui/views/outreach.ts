@@ -1,12 +1,11 @@
 import type { Candidate, OutboxDraft, OutboxItem, OutboxKind, OutboxResponse } from "../../../extension/src/protocol";
 import { conversationIndex } from "../../core/conversations";
 import { profileLink, threadUrl } from "../../core/links";
-import { INVITE_NOTE_LIMIT, MAX_BATCH, newCandidates, peopleSearchUrl, personalize } from "../../core/outreach";
-import { newTracking } from "../../core/pipeline";
-import type { Contact } from "../../core/types";
+import { INVITE_NOTE_LIMIT, MAX_BATCH, newCandidates, peopleSearchUrl, personalize, sentTracking, unsentDrafts } from "../../core/outreach";
+import type { Contact, Tracking } from "../../core/types";
 import { outboxCancel, outboxStart, outboxStatus, searchCandidates } from "../../linkedin/bridge";
 import { avatar, badge, linkedinLinks, type Ctx } from "../context";
-import { copyText, fmtNumber, h } from "../dom";
+import { copyText, fmtNumber, h, whenIdle } from "../dom";
 import { arabicError, errorText } from "../errors";
 
 interface MessageDraft {
@@ -24,19 +23,27 @@ const view = {
   messages: [] as MessageDraft[],
   candidates: [] as InviteDraft[],
   note: "",
-  search: "",
+  search: null as string | null,
   confirmMessages: false,
   confirmInvites: false,
   status: null as OutboxResponse | null,
   extension: "unknown" as "unknown" | "ready" | "missing",
   tab: "message" as OutboxKind,
+  checkedAt: 0,
+  starting: false,
 };
+
+const RECHECK_MS = 60_000;
 
 const applied = new Set<string>();
 let poller: ReturnType<typeof setInterval> | undefined;
+let renderQueued = false;
 
 const ITEM_STATE: Record<OutboxItem["state"], [string, string]> = { pending: ["بالانتظار", ""], sent: ["انبعتت", "good"], failed: ["فشلت", "bad"] };
 
+function itemError(message: string): string {
+  return /did not confirm/i.test(message) ? "LinkedIn ما أكّد الإرسال، فممكن تكون وصلت. تأكد على LinkedIn قبل ما تبعت مرة ثانية." : arabicError(message);
+}
 
 export function queueMessages(ctx: Ctx, items: Array<{ contact: Contact; text: string }>): void {
   let added = 0;
@@ -65,35 +72,51 @@ function markSent(ctx: Ctx, status: OutboxResponse): void {
   const fresh = job.items.filter((i) => i.state === "sent" && !applied.has(`${job.id}|${i.key}`));
   if (fresh.length === 0) return;
   for (const i of fresh) applied.add(`${job.id}|${i.key}`);
+  const tracking = ctx.store.state.tracking;
+  const changes = fresh.map((i) => [i.key, sentTracking(tracking[i.key], i.at)] as const).filter((c): c is readonly [string, Tracking] => c[1] !== null);
+  if (changes.length === 0) return;
   ctx.store.update((s) => {
-    for (const i of fresh) s.tracking[i.key] = { ...newTracking(), ...s.tracking[i.key], status: "Message sent", dateSent: i.at.slice(0, 10) };
-  });
+    for (const [key, next] of changes) s.tracking[key] = next;
+  }, { emit: false });
 }
 
 function settle(status: OutboxResponse): void {
   const job = status.job;
   if (!job || job.state === "running") return;
+  if (job.kind === "message") {
+    view.messages = unsentDrafts(view.messages, job.items);
+    return;
+  }
   const sent = new Set(job.items.filter((i) => i.state === "sent").map((i) => i.key));
-  if (job.kind === "message") view.messages = view.messages.filter((d) => !sent.has(d.key));
-  else view.candidates = view.candidates.filter((c) => !sent.has(c.memberId || c.slug));
+  view.candidates = view.candidates.filter((c) => !sent.has(c.memberId || c.slug));
+}
+
+function renderWhenIdle(rerender: () => void): void {
+  if (renderQueued) return;
+  renderQueued = true;
+  whenIdle(() => {
+    renderQueued = false;
+    rerender();
+  });
 }
 
 async function refresh(ctx: Ctx, rerender: () => void): Promise<void> {
+  view.checkedAt = Date.now();
   try {
     const status = await outboxStatus();
-    const changed = status.job?.updatedAt !== view.status?.job?.updatedAt || view.extension !== "ready";
+    const changed = status.job?.updatedAt !== view.status?.job?.updatedAt || JSON.stringify(status.usage) !== JSON.stringify(view.status?.usage) || view.extension !== "ready";
     view.status = status;
     view.extension = "ready";
     markSent(ctx, status);
     settle(status);
     if (status.job?.state !== "running") stopPolling();
     else startPolling(ctx, rerender);
-    if (changed) rerender();
+    if (changed) renderWhenIdle(rerender);
   } catch {
     stopPolling();
     if (view.extension !== "missing") {
       view.extension = "missing";
-      rerender();
+      renderWhenIdle(rerender);
     }
   }
 }
@@ -108,14 +131,20 @@ function stopPolling(): void {
 }
 
 async function start(ctx: Ctx, rerender: () => void, kind: OutboxKind, items: OutboxDraft[]): Promise<void> {
+  if (view.starting) return;
+  view.starting = true;
   try {
     view.status = await outboxStart(kind, items);
+    const skipped = items.length - (view.status.job?.items.length ?? 0);
+    if (skipped > 0) ctx.toast(`${fmtNumber(skipped)} ما دخلوا بقائمة الإرسال لأن الرابط مش صالح أو النص طويل كثير.`, "error");
     if (kind === "message") view.confirmMessages = false;
     else view.confirmInvites = false;
     startPolling(ctx, rerender);
     rerender();
   } catch (error) {
     ctx.toast(errorText(error), "error");
+  } finally {
+    view.starting = false;
   }
 }
 
@@ -173,17 +202,17 @@ function jobCard(ctx: Ctx, rerender: () => void, kind: OutboxKind): HTMLElement 
   if (!job || job.kind !== kind) return null;
   const sent = job.items.filter((i) => i.state === "sent").length;
   const running = job.state === "running";
-  const next = running && job.nextAt > Date.now() ? ` · الجاي بعد حوالي ${Math.ceil((job.nextAt - Date.now()) / 1000)} ثانية` : "";
+  const next = running && job.nextAt > Date.now() ? ` · الجاي حوالي الساعة ${new Date(job.nextAt).toLocaleTimeString("en-GB")}` : "";
   return h("div", { class: "job" },
     h("div", { class: "row tight wrap" },
       badge(running ? "شغّال" : job.state === "done" ? "خلص" : "وقف", running ? "" : job.state === "done" ? "good" : "warn"),
       h("span", {}, `${fmtNumber(sent)} من ${fmtNumber(job.items.length)} انبعتوا${next}`),
       running ? h("button", { type: "button", class: "secondary", onclick: () => void stop(ctx, rerender) }, "إيقاف") : null,
     ),
-    job.error ? h("p", { class: "error-text" }, arabicError(job.error)) : null,
+    job.error ? h("p", { class: "error-text" }, itemError(job.error)) : null,
     h("ul", { class: "outbox-items" }, job.items.map((i) => h("li", {},
       badge(ITEM_STATE[i.state][0], ITEM_STATE[i.state][1]), " ", h("span", { dir: "auto" }, i.name || i.slug || i.memberId),
-      i.error ? h("small", { class: "muted" }, ` · ${arabicError(i.error)}`) : null,
+      i.error ? h("small", { class: "muted" }, ` · ${itemError(i.error)}`) : null,
     ))),
   );
 }
@@ -194,9 +223,15 @@ function confirmBox(checked: boolean, label: string, onChange: (v: boolean) => v
   return h("label", { class: "check" }, input, ` ${label}`);
 }
 
+function beingSent(d: MessageDraft): boolean {
+  const job = view.status?.job;
+  return job?.state === "running" && job.kind === "message" && job.items.some((i) => i.key === d.key && i.state !== "failed" && i.text === d.text.trim());
+}
+
 function messageRow(ctx: Ctx, d: MessageDraft, rerender: () => void): HTMLElement {
   const contact = ctx.store.analysis.contacts.find((c) => c.id === d.key);
-  const area = h("textarea", { rows: 5, dir: /[؀-ۿ]/.test(d.text) ? "rtl" : "ltr", "aria-label": d.name });
+  const locked = beingSent(d);
+  const area = h("textarea", { rows: 5, readonly: locked, dir: /[؀-ۿ]/.test(d.text) ? "rtl" : "ltr", "aria-label": d.name });
   area.value = d.text;
   const count = h("span", { class: "count" }, String(d.text.length));
   area.addEventListener("input", () => {
@@ -204,7 +239,7 @@ function messageRow(ctx: Ctx, d: MessageDraft, rerender: () => void): HTMLElemen
     count.textContent = String(area.value.length);
   });
   const copyOpen = async (): Promise<void> => {
-    await copyText(d.text);
+    if (!(await copyText(d.text))) ctx.toast("ما قدرت أنسخ الرسالة. انسخها بإيدك.", "error");
     const target = (contact && threadUrl(conversationIndex(ctx.store.state.dataset).of(contact))) || profileLink(`https://www.linkedin.com/in/${d.slug}`);
     if (target) window.open(target, "_blank", "noopener,noreferrer");
   };
@@ -218,7 +253,7 @@ function messageRow(ctx: Ctx, d: MessageDraft, rerender: () => void): HTMLElemen
       contact ? linkedinLinks(ctx, contact, true) : null,
       count,
       h("button", { type: "button", class: "link", onclick: () => void copyOpen() }, "انسخ وافتح"),
-      h("button", { type: "button", class: "link", onclick: remove }, "شيل"),
+      h("button", { type: "button", class: "link", disabled: locked, onclick: remove }, "شيل"),
     ),
     area,
   );
@@ -248,7 +283,7 @@ function messagesCard(ctx: Ctx, rerender: () => void): HTMLElement {
       }),
       h("div", { class: "row" },
         h("button", { type: "button", disabled: !ready || running || !view.confirmMessages || left === 0, onclick: send }, `ابعت ${fmtNumber(Math.min(view.messages.length, left))} رسالة`),
-        h("button", { type: "button", class: "secondary", onclick: () => { view.messages = []; rerender(); } }, "فضّي القائمة"),
+        h("button", { type: "button", class: "secondary", disabled: view.messages.some(beingSent), onclick: () => { view.messages = []; rerender(); } }, "فضّي القائمة"),
       ),
     ) : null,
   );
@@ -261,7 +296,7 @@ function invitesCard(ctx: Ctx, rerender: () => void): HTMLElement {
   const chosen = view.candidates.filter((c) => c.selected);
   const role = ctx.store.state.profile.me.target_roles[0] ?? ctx.store.state.profile.me.current_role;
   const location = ctx.store.state.profile.me.location.split(",")[0]?.trim() ?? "";
-  if (!view.search) view.search = [role, location].filter(Boolean).join(" ");
+  const keywords = (): string => view.search ?? [role, location].filter(Boolean).join(" ");
 
   const known = new Set(ctx.store.analysis.contacts.map((c) => c.slug).filter(Boolean));
   const pull = async (): Promise<void> => {
@@ -283,7 +318,7 @@ function invitesCard(ctx: Ctx, rerender: () => void): HTMLElement {
     void start(ctx, rerender, "invite", items);
   };
 
-  const search = h("input", { type: "text", value: view.search, "aria-label": "كلمات البحث" });
+  const search = h("input", { type: "text", value: keywords(), "aria-label": "كلمات البحث" });
   search.addEventListener("input", () => (view.search = search.value));
   const note = h("textarea", { rows: 3, placeholder: "مرحبًا {name}، شفت شغلك بـ ... وحابب نكون على تواصل." });
   note.value = view.note;
@@ -292,9 +327,21 @@ function invitesCard(ctx: Ctx, rerender: () => void): HTMLElement {
     view.note = note.value;
     noteCount.textContent = `${note.value.length}/${INVITE_NOTE_LIMIT}`;
     noteCount.className = note.value.length > INVITE_NOTE_LIMIT ? "count over" : "count";
+    showNote();
   });
-  note.addEventListener("change", rerender);
-  const tooLong = chosen.some((c) => personalize(view.note, c.name).length > INVITE_NOTE_LIMIT);
+  const previews = view.candidates.map((c) => [c, h("p", { class: "muted small", dir: "auto" })] as const);
+  const longNote = h("p", { class: "error-text" }, `النوت أطول من ${INVITE_NOTE_LIMIT} حرف لبعض الأشخاص. قصّرها.`);
+  const sendButton = h("button", { type: "button", onclick: send }, `ابعت ${fmtNumber(Math.min(chosen.length, left))} طلب`);
+  const showNote = (): void => {
+    for (const [c, el] of previews) {
+      el.textContent = view.note.trim() ? personalize(view.note, c.name) : "";
+      el.hidden = !el.textContent;
+    }
+    const tooLong = chosen.some((c) => personalize(view.note, c.name).length > INVITE_NOTE_LIMIT);
+    longNote.hidden = !tooLong;
+    sendButton.disabled = !ready || running || !view.confirmInvites || chosen.length === 0 || tooLong || left === 0;
+  };
+  showNote();
 
   return h("section", { class: "card" },
     h("div", { class: "card-head" }, h("h2", {}, "طلبات تواصل لناس من مجالك")),
@@ -306,18 +353,17 @@ function invitesCard(ctx: Ctx, rerender: () => void): HTMLElement {
     jobCard(ctx, rerender, "invite"),
     h("div", { class: "row tight wrap" },
       search,
-      h("a", { class: "button secondary", href: peopleSearchUrl(view.search), target: "_blank", rel: "noopener noreferrer", onclick: (e: Event) => ((e.currentTarget as HTMLAnchorElement).href = peopleSearchUrl(view.search)) }, "افتح البحث على LinkedIn"),
+      h("a", { class: "button secondary", href: peopleSearchUrl(keywords()), target: "_blank", rel: "noopener noreferrer", onclick: (e: Event) => ((e.currentTarget as HTMLAnchorElement).href = peopleSearchUrl(keywords())) }, "افتح البحث على LinkedIn"),
       h("button", { type: "button", disabled: !ready, onclick: () => void pull() }, "اسحب الأشخاص من صفحة البحث"),
     ),
     h("label", { class: "field" }, h("span", { class: "field-label" }, "نوت مع الطلب (اختياري). {name} بتصير الاسم الأول"), note, noteCount),
-    view.candidates.length === 0 ? h("p", { class: "muted" }, "ما في أشخاص لسا.") : h("ul", { class: "drafts" }, view.candidates.map((c) => {
+    view.candidates.length === 0 ? h("p", { class: "muted" }, "ما في أشخاص لسا.") : h("ul", { class: "drafts" }, previews.map(([c, preview]) => {
       const box = h("input", { type: "checkbox", checked: c.selected, "aria-label": c.name });
       box.addEventListener("change", () => {
         c.selected = box.checked;
         view.confirmInvites = false;
         rerender();
       });
-      const preview = view.note.trim() ? personalize(view.note, c.name) : "";
       const url = c.slug ? `https://www.linkedin.com/in/${c.slug}` : `https://www.linkedin.com/in/${c.memberId}`;
       return h("li", { class: "draft" },
         h("label", { class: "row tight wrap" }, box,
@@ -325,18 +371,18 @@ function invitesCard(ctx: Ctx, rerender: () => void): HTMLElement {
           h("span", { class: "muted small", dir: "auto" }, c.headline),
           h("a", { href: url, target: "_blank", rel: "noopener noreferrer", class: "small" }, "البروفايل"),
         ),
-        preview ? h("p", { class: "muted small", dir: "auto" }, preview) : null,
+        preview,
       );
     })),
     view.candidates.length > 0 ? h("div", {},
-      tooLong ? h("p", { class: "error-text" }, `النوت أطول من ${INVITE_NOTE_LIMIT} حرف لبعض الأشخاص. قصّرها.`) : null,
+      longNote,
       chosen.length > left && ready ? h("p", { class: "muted small" }, `باقيلك ${fmtNumber(left)} طلب اليوم، فالباقي بضل بالقائمة.`) : null,
       confirmBox(view.confirmInvites, "راجعت القائمة والنوت وبدي أبعت الطلبات من حسابي", (v) => {
         view.confirmInvites = v;
         rerender();
       }),
       h("div", { class: "row" },
-        h("button", { type: "button", disabled: !ready || running || !view.confirmInvites || chosen.length === 0 || tooLong || left === 0, onclick: send }, `ابعت ${fmtNumber(Math.min(chosen.length, left))} طلب`),
+        sendButton,
         h("button", { type: "button", class: "secondary", onclick: () => { view.candidates = []; rerender(); } }, "فضّي القائمة"),
       ),
     ) : null,
@@ -344,7 +390,7 @@ function invitesCard(ctx: Ctx, rerender: () => void): HTMLElement {
 }
 
 export function renderOutreach(ctx: Ctx, rerender: () => void): HTMLElement {
-  if (view.extension === "unknown" || (view.status?.job?.state === "running" && !poller)) void refresh(ctx, rerender);
+  if (view.extension === "unknown" || Date.now() - view.checkedAt > RECHECK_MS || (view.status?.job?.state === "running" && !poller)) void refresh(ctx, rerender);
   const tabs: Array<[OutboxKind, string, number]> = [["message", "الرسائل", view.messages.length], ["invite", "طلبات التواصل", view.candidates.length]];
   return h("div", { class: "view" },
     statusBar(rerender),

@@ -3,16 +3,17 @@ import {
   type PlanItem, type SeriesPlan,
 } from "../../ai/content";
 import {
-  contentStats, draftTitle, DRAFT_STATUSES, FORMAT_LABEL, hasArabic, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, LANG_LABEL, MAX_IMAGE_COUNT, newDraft, newId, normalizeHashtag, POST_FORMATS, STATUS_LABEL, WEEKDAYS_AR,
+  clip, contentStats, dayKey, draftPosts, draftTitle, DRAFT_STATUSES, FORMAT_LABEL, hasArabic, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, LANG_LABEL, MAX_IMAGE_COUNT, newDraft, newId, normalizeHashtag, POST_FORMATS, searchFold, STATUS_LABEL, WEEKDAYS_AR,
   type ContentIdea, type ContentLang, type Draft, type DraftStatus, type ImageAspect, type ImageQuality, type Post, type PostFormat, type PostMetrics,
 } from "../../core/content";
+import { localDay, todayIso } from "../../core/dates";
 import { barFill, columnChart } from "../charts";
 import { ago, badge, card, emptyState, kpi, runAi, type Ctx } from "../context";
 import { confirmDialog } from "../confirm";
-import { addDraft, autopilot, findDraft, ideaDraft, nextDates, saveSeries, seriesDrafts, seriesLabel, todayIso, writeDraft, writeIdeas, writeSeries, type BatchResult } from "../drafts";
+import { addDraft, autopilot, findDraft, ideaDraft, nextDates, saveSeries, seriesDrafts, seriesLabel, takenDates, writeDraft, writeIdeas, writeSeries, type BatchResult } from "../drafts";
 import { field, fmtNumber, h, numberInput, select, tabList, tabPanel, textArea, textInput } from "../dom";
 import { icon } from "../icons";
-import { imageThumb, renderEditor } from "./editor";
+import { dateInput, emitSoon, imageThumb, renderEditor } from "./editor";
 import { postsSyncCard } from "./postsSync";
 
 type Tab = "overview" | "board" | "series" | "calendar" | "posts" | "settings";
@@ -53,6 +54,10 @@ interface ContentUi {
   seriesImages: boolean;
   seriesPlan: SeriesPlan | null;
   boardStatus: DraftStatus | "";
+  addOpen: boolean;
+  addText: string;
+  addDate: string;
+  addUrl: string;
 }
 
 const ui: ContentUi = {
@@ -82,6 +87,10 @@ const ui: ContentUi = {
   seriesImages: false,
   seriesPlan: null,
   boardStatus: "",
+  addOpen: false,
+  addText: "",
+  addDate: "",
+  addUrl: "",
 };
 
 function openDraft(ctx: Ctx, id: string): void {
@@ -117,6 +126,7 @@ async function writeAll(ctx: Ctx, ideas: ContentIdea[], onDone: () => void): Pro
   const result = await runAi(ctx, "كتابة الأفكار كلها…", (cfg, progress) => writeIdeas(ctx, cfg, ideas, progress));
   if (!result) return;
   onDone();
+  ctx.store.emit();
   batchToast(ctx, result, "منشورات");
 }
 
@@ -172,7 +182,7 @@ function strategyCard(ctx: Ctx): HTMLElement {
   return h("section", { class: "card strategy" },
     h("div", { class: "card-head" },
       h("h2", { class: "with-icon" }, icon("spark"), "استراتيجية المحتوى"),
-      h("div", { class: "row tight" }, h("span", { class: "muted small" }, `${strategy.generatedAt.slice(0, 10)} · ${fmtNumber(strategy.postsAnalyzed)} منشور`), button),
+      h("div", { class: "row tight" }, h("span", { class: "muted small" }, `${localDay(strategy.generatedAt)} · ${fmtNumber(strategy.postsAnalyzed)} منشور`), button),
     ),
     h("p", {}, strategy.summary),
     h("div", { class: "insights" },
@@ -244,11 +254,15 @@ function weekdayBars(counts: number[]): HTMLElement {
   return h("ul", { class: "bars" }, WEEKDAYS_AR.map((d, i) => h("li", {}, h("span", { class: "bar-label" }, d), h("span", { class: "bar-track" }, barFill((counts[i] ?? 0) / max)), h("span", { class: "bar-value" }, fmtNumber(counts[i] ?? 0)))));
 }
 
+function dayAfter(days: number): string {
+  const d = new Date();
+  return dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() + days));
+}
+
 function dayLabel(date: string): string {
   const today = todayIso();
   if (date === today) return "اليوم";
-  const tomorrow = new Date(Date.now() + 86_400_000);
-  if (date === `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`) return "بكرا";
+  if (date === dayAfter(1)) return "بكرا";
   return `${WEEKDAYS_AR[new Date(`${date}T00:00:00Z`).getUTCDay()]} ${date.slice(8)}/${date.slice(5, 7)}`;
 }
 
@@ -284,7 +298,7 @@ function renderOverview(ctx: Ctx): HTMLElement {
   const drafts = content.drafts;
   const count = (st: DraftStatus): number => drafts.filter((d) => d.status === st).length;
   const today = todayIso();
-  const week = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+  const week = dayAfter(7);
   const upcoming = drafts.filter((d) => d.scheduledFor >= today && d.scheduledFor <= week && d.status !== "published").length;
   const target = content.settings.postsPerWeek;
   const intro = content.posts.length === 0 && drafts.length === 0
@@ -358,18 +372,14 @@ function quickIdea(ctx: Ctx): HTMLElement {
 
 function renderBoard(ctx: Ctx): HTMLElement {
   const content = ctx.store.state.content;
-  const q = ui.search.trim().toLowerCase();
+  const q = searchFold(ui.search);
   const pillars = [...new Set(content.drafts.map((d) => d.pillar).filter(Boolean))];
-  const visible = content.drafts.filter((d) => (!ui.pillar || d.pillar === ui.pillar) && (!q || `${d.title} ${d.text} ${d.pillar}`.toLowerCase().includes(q)));
+  if (!pillars.includes(ui.pillar)) ui.pillar = "";
+  const visible = content.drafts.filter((d) => (!ui.pillar || d.pillar === ui.pillar) && (!q || searchFold(`${d.title} ${d.text} ${d.pillar}`).includes(q)));
   const search = h("input", { type: "search", value: ui.search, placeholder: "دوّر بالمسودات", "aria-label": "دوّر بالمسودات" });
   search.addEventListener("input", () => {
     ui.search = search.value;
     ctx.store.emit();
-    requestAnimationFrame(() => {
-      const el = document.querySelector<HTMLInputElement>(".board-tools input[type=search]");
-      el?.focus();
-      el?.setSelectionRange(el.value.length, el.value.length);
-    });
   });
   const order = (a: Draft, b: Draft): number => (a.scheduledFor || "9999").localeCompare(b.scheduledFor || "9999") || b.updatedAt.localeCompare(a.updatedAt);
   const byStatus = new Map(DRAFT_STATUSES.map((st) => [st, visible.filter((d) => d.status === st).sort(order)]));
@@ -387,7 +397,7 @@ function renderBoard(ctx: Ctx): HTMLElement {
       return h("section", { class: `column col-${st}${st === active ? " active" : ""}` },
         h("div", { class: "column-head" }, h("h2", {}, STATUS_LABEL[st]), h("span", { class: "count-pill" }, fmtNumber(items.length))),
         st === "idea" ? quickIdea(ctx) : null,
-        items.length === 0 ? h("p", { class: "muted small column-empty" }, st === "idea" ? "اكتب فكرة أو خذ من اقتراحات الذكاء الاصطناعي." : "فاضي") : h("ul", { class: "draft-cards" }, items.slice(0, st === "published" ? 30 : 200).map((d) => draftCard(ctx, d))),
+        items.length === 0 ? h("p", { class: "muted small column-empty" }, st === "idea" ? "اكتب فكرة أو خذ من اقتراحات الذكاء الاصطناعي." : "فاضي") : h("ul", { class: "draft-cards" }, items.slice(0, 200).map((d) => draftCard(ctx, d))),
       );
     })),
   );
@@ -400,11 +410,7 @@ function seriesPlanner(ctx: Ctx): HTMLElement {
   const goal = textInput(ui.seriesGoal, (v) => (ui.seriesGoal = v), { placeholder: "اختياري: شو بدك توصل؟ مثال: شركات توظفني، أبني سمعة بالـ Cloud" });
   const count = select(["3", "4", "5", "6", "7", "8", "10"].map((n): [string, string] => [n, `${n} منشورات`]), String(ui.seriesCount), (v) => (ui.seriesCount = Number(v)));
   const langs = select(Object.entries(LANG_LABEL) as Array<[string, string]>, lang, (v) => (ui.seriesLang = v as ContentLang));
-  const from = h("input", { type: "date", value: ui.seriesFrom || todayIso(), "aria-label": "تبدأ من" });
-  from.addEventListener("change", () => {
-    ui.seriesFrom = from.value;
-    ctx.store.emit();
-  });
+  const from = dateInput(ctx, ui.seriesFrom || todayIso(), "تبدأ من", (v) => (ui.seriesFrom = v));
   const images = h("input", { type: "checkbox", checked: ui.seriesImages });
   images.addEventListener("change", () => (ui.seriesImages = images.checked));
   const plan = async (): Promise<void> => {
@@ -513,13 +519,14 @@ const MONTHS_AR = ["كانون الثاني", "شباط", "آذار", "نيسا�
 function planCard(ctx: Ctx): HTMLElement {
   const s = ctx.store.state;
   const settings = s.content.settings;
-  const from = h("input", { type: "date", value: ui.planFrom || todayIso(), "aria-label": "من تاريخ" });
+  const today = todayIso();
+  const from = dateInput(ctx, ui.planFrom > today ? ui.planFrom : today, "من تاريخ", (v) => (ui.planFrom = v));
   const weeks = select([["1", "أسبوع"], ["2", "أسبوعين"], ["4", "شهر"]], String(ui.planWeeks), (v) => (ui.planWeeks = Number(v)));
   const make = async (): Promise<void> => {
-    ui.planFrom = from.value || todayIso();
+    ui.planFrom = from.value > today ? from.value : today;
     const best = (s.content.strategy?.bestDays ?? []).map(weekdayIndex).filter((i) => i >= 0);
     const dates = planDates(new Date(`${ui.planFrom}T12:00:00`), ui.planWeeks, settings.postsPerWeek, best);
-    const taken = new Set(s.content.drafts.map((d) => d.scheduledFor).filter(Boolean));
+    const taken = takenDates(ctx);
     const free = dates.filter((d) => !taken.has(d));
     if (free.length === 0) return ctx.toast("كل الأيام بهالفترة فيها منشورات مجدولة.", "error");
     const existing = [...s.content.drafts.map((d) => draftTitle(d)), ...(s.content.strategy?.ideas.map((i) => i.title) ?? [])];
@@ -531,7 +538,7 @@ function planCard(ctx: Ctx): HTMLElement {
   };
   const accept = (): void => {
     const picked = ui.plan.filter((p) => ui.planPicked.has(p.date));
-    if (picked.length === 0) return;
+    if (picked.length === 0) return ctx.toast("اختار منشور واحد على الأقل.", "error");
     ctx.store.update((st) => {
       st.content.drafts = [...picked.map((p) => ideaDraft(p.idea, { scheduledFor: p.date })), ...st.content.drafts];
     }, { recompute: false });
@@ -559,7 +566,8 @@ function planCard(ctx: Ctx): HTMLElement {
 }
 
 function showPost(ctx: Ctx, p: Post): void {
-  ui.postSearch = p.text.slice(0, 40);
+  ui.postSearch = clip(p.text.replace(/\s+/g, " ").trim(), 40);
+  ui.postLimit = 20;
   switchTab(ctx, "posts");
 }
 
@@ -572,11 +580,15 @@ function renderCalendar(ctx: Ctx): HTMLElement {
   const today = todayIso();
   const byDay = new Map<string, Draft[]>();
   for (const d of content.drafts) {
-    const day = d.status === "published" && d.publishedAt ? d.publishedAt.slice(0, 10) : d.scheduledFor;
+    const day = d.status === "published" && d.publishedAt ? localDay(d.publishedAt) : d.scheduledFor;
     if (day.startsWith(ui.month)) byDay.set(day, [...(byDay.get(day) ?? []), d]);
   }
   const published = new Map<string, Post[]>();
-  for (const p of content.posts) if (!p.id.startsWith("m-") && p.at.startsWith(ui.month)) published.set(p.at.slice(0, 10), [...(published.get(p.at.slice(0, 10)) ?? []), p]);
+  const mine = draftPosts(content);
+  for (const p of content.posts) {
+    const day = localDay(p.at);
+    if (!mine.has(p) && day.startsWith(ui.month)) published.set(day, [...(published.get(day) ?? []), p]);
+  }
   const cells: HTMLElement[] = [];
   for (let i = 0; i < first.getDay(); i += 1) cells.push(h("div", { class: "day blank", "aria-hidden": "true" }));
   for (let day = 1; day <= days; day += 1) {
@@ -635,12 +647,19 @@ function renderCalendar(ctx: Ctx): HTMLElement {
 
 function metricsEditor(ctx: Ctx, p: Post): HTMLElement {
   const m: PostMetrics = p.metrics ?? { impressions: 0, reactions: 0, comments: 0, reposts: 0 };
+  const line = (x: PostMetrics): string => `👁 ${fmtNumber(x.impressions)} · 👍 ${fmtNumber(x.reactions)} · 💬 ${fmtNumber(x.comments)} · 🔁 ${fmtNumber(x.reposts)}`;
+  const summary = h("summary", {}, p.metrics ? line(m) : "أضف أرقام التفاعل");
   const set = (key: keyof PostMetrics, value: number): void => ctx.store.update((s) => {
-    s.content.posts = s.content.posts.map((x) => (x.id === p.id ? { ...x, metrics: { ...m, [key]: Math.max(0, Math.round(value)) } } : x));
+    s.content.posts = s.content.posts.map((x) => {
+      if (x.id !== p.id) return x;
+      const metrics = { impressions: 0, reactions: 0, comments: 0, reposts: 0, ...x.metrics, [key]: Math.max(0, Math.round(value)) };
+      summary.textContent = line(metrics);
+      return { ...x, metrics };
+    });
   }, { recompute: false, emit: false });
   const input = (key: keyof PostMetrics, label: string): HTMLElement => field(label, numberInput(m[key], (v) => set(key, v), { min: 0, inputmode: "numeric", class: "short" }));
   return h("details", { class: "metrics" },
-    h("summary", {}, p.metrics ? `👁 ${fmtNumber(m.impressions)} · 👍 ${fmtNumber(m.reactions)} · 💬 ${fmtNumber(m.comments)} · 🔁 ${fmtNumber(m.reposts)}` : "أضف أرقام التفاعل"),
+    summary,
     h("div", { class: "form-grid narrow" }, input("impressions", "المشاهدات"), input("reactions", "التفاعلات"), input("comments", "التعليقات"), input("reposts", "إعادة النشر")),
     h("p", { class: "hint" }, "الأرقام من صفحة الـ Analytics تحت المنشور على LinkedIn. بتساعد الذكاء الاصطناعي يعرف شو بينجح."),
   );
@@ -649,10 +668,10 @@ function metricsEditor(ctx: Ctx, p: Post): HTMLElement {
 function postRow(ctx: Ctx, p: Post, compact = false): HTMLElement {
   const s = ctx.store.state;
   const lang: ContentLang = hasArabic(p.text) ? "ar" : "en";
-  const asDraft = (): void => createDraft(ctx, { title: `من منشور ${p.at.slice(0, 10)}`, text: p.text, lang, status: "draft" });
+  const asDraft = (): void => createDraft(ctx, { title: `من منشور ${localDay(p.at)}`, text: p.text, lang, status: "draft" });
   const repurpose = async (): Promise<void> => {
     const result = await runAi(ctx, "كتابة منشور جديد من القديم…", (cfg) => rewritePost("repurpose", p.text, lang, s.profile, s.content.settings, s.content.strategy, cfg));
-    if (result) createDraft(ctx, { title: `إعادة لـ ${p.at.slice(0, 10)}`, text: result.text, hashtags: result.hashtags, lang, status: "draft", notes: result.note });
+    if (result) createDraft(ctx, { title: `إعادة لـ ${localDay(p.at)}`, text: result.text, hashtags: result.hashtags, lang, status: "draft", notes: result.note });
   };
   const remove = async (): Promise<void> => {
     if (!(await confirmDialog({ title: "نشيل هالمنشور من القائمة؟", message: "بينشال من هون بس، مش من LinkedIn.", confirm: "شيله", danger: true }))) return;
@@ -660,7 +679,7 @@ function postRow(ctx: Ctx, p: Post, compact = false): HTMLElement {
   };
   return h("li", { class: "post" },
     h("div", { class: "post-head" },
-      h("span", { class: "muted small" }, p.at.slice(0, 10)),
+      h("span", { class: "muted small" }, localDay(p.at)),
       badge(p.origin === "export" ? "من الـ Export" : p.origin === "sync" ? "من الإضافة" : "يدوي", "muted-badge"),
       p.media ? badge("ميديا") : null,
       p.sharedUrl ? badge("رابط") : null,
@@ -677,19 +696,23 @@ function postRow(ctx: Ctx, p: Post, compact = false): HTMLElement {
 }
 
 function addPostForm(ctx: Ctx): HTMLElement {
-  const text = textArea("", () => undefined, { rows: 4, placeholder: "الصق نص منشور قديم", dir: "auto" });
-  const date = h("input", { type: "date", value: todayIso(), "aria-label": "تاريخ المنشور" });
-  const url = textInput("", () => undefined, { type: "url", placeholder: "رابط المنشور (اختياري)", dir: "ltr" });
+  const text = textArea(ui.addText, () => undefined, { rows: 4, placeholder: "الصق نص منشور قديم", dir: "auto" });
+  text.addEventListener("input", () => (ui.addText = text.value));
+  const date = h("input", { type: "date", value: ui.addDate || todayIso(), "aria-label": "تاريخ المنشور" });
+  date.addEventListener("change", () => (ui.addDate = date.value));
+  const url = textInput(ui.addUrl, () => undefined, { type: "url", placeholder: "رابط المنشور (اختياري)", dir: "ltr" });
+  url.addEventListener("input", () => (ui.addUrl = url.value));
   const add = (): void => {
     const value = text.value.trim();
     if (!value) return ctx.toast("الصق نص المنشور.", "error");
     const link = url.value.trim();
     if (link && !/^https:\/\/(www\.)?linkedin\.com\//i.test(link)) return ctx.toast("الرابط لازم يكون من linkedin.com", "error");
     const post: Post = { id: newId("m"), at: `${date.value || todayIso()}T12:00:00Z`, text: value.slice(0, 6000), url: link, sharedUrl: "", media: "", origin: "manual", metrics: null };
+    Object.assign(ui, { addOpen: false, addText: "", addDate: "", addUrl: "" });
     ctx.store.update((s) => (s.content.posts = [post, ...s.content.posts].sort((a, b) => b.at.localeCompare(a.at))), { recompute: false });
     ctx.toast("انضاف المنشور");
   };
-  return h("details", { class: "card add-post" },
+  return h("details", { class: "card add-post", open: ui.addOpen, ontoggle: (e: Event) => (ui.addOpen = (e.target as HTMLDetailsElement).open) },
     h("summary", {}, "أضف منشور قديم بإيدك"),
     field("النص", text),
     h("div", { class: "form-grid narrow" }, field("التاريخ", date), field("الرابط", url)),
@@ -703,14 +726,14 @@ function engagementOf(p: Post): number {
 
 function renderPosts(ctx: Ctx): HTMLElement {
   const posts = ctx.store.state.content.posts;
-  const q = ui.postSearch.trim().toLowerCase();
-  const filtered = posts.filter((p) => !q || p.text.toLowerCase().includes(q));
+  const q = searchFold(ui.postSearch);
+  const filtered = posts.filter((p) => !q || searchFold(p.text).includes(q));
   const sorted = ui.postSort === "top" ? [...filtered].sort((a, b) => engagementOf(b) - engagementOf(a) || b.at.localeCompare(a.at)) : filtered;
   const search = h("input", { type: "search", value: ui.postSearch, placeholder: "دوّر بمنشوراتك", "aria-label": "دوّر بمنشوراتك" });
   search.addEventListener("change", () => {
     ui.postSearch = search.value;
     ui.postLimit = 20;
-    ctx.store.emit();
+    emitSoon(ctx);
   });
   const sort = h("div", { class: "segmented", role: "group", "aria-label": "الترتيب" },
     h("button", { type: "button", "aria-pressed": String(ui.postSort === "new"), onclick: () => { ui.postSort = "new"; ctx.store.emit(); } }, "الأحدث"),
@@ -749,7 +772,10 @@ function listEditor(label: string, values: string[], save: (v: string[]) => void
 
 function renderSettings(ctx: Ctx): HTMLElement {
   const settings = ctx.store.state.content.settings;
-  const set = (fn: (st: typeof settings) => void, emit = true): void => ctx.store.update((s) => fn(s.content.settings), { recompute: false, emit });
+  const set = (fn: (st: typeof settings) => void, emit = true): void => {
+    ctx.store.update((s) => fn(s.content.settings), { recompute: false, emit: false });
+    if (emit) emitSoon(ctx);
+  };
   const clearStrategy = async (): Promise<void> => {
     if (!(await confirmDialog({ title: "نمسح تحليل الذكاء الاصطناعي؟", message: "المسودات بتضل زي ما هي.", confirm: "امسح التحليل", danger: true }))) return;
     ctx.store.update((s) => (s.content.strategy = null), { recompute: false });

@@ -1,12 +1,13 @@
 import { classifyFunction, classifyIndustry, classifySeniority, isDecisionMaker, isRecruiter, SENIORITY_RANK, type Seniority } from "./classify";
+import { contactSlugs } from "./conversations";
 import { daysBetween, parseDate } from "./dates";
 import { hasMessageData, HistoryIndex, contactedBefore, logEvents, outreachMode, trackingEvents } from "./history";
 import { ARCHETYPE_LABEL, MessageBuilder, MODE_LABEL, pickArchetype, profileGaps } from "./messages";
 import { prepareTargeting, scoreContact } from "./scoring";
 import { manualDirections, type InboxOverride } from "./inbox";
-import { cleanCompany, cleanEmail, cleanPersonName, cleanPosition, cleanProfileUrl, countryFromSlug, currentCompany, greetingName, nameKey, personKey } from "./text";
+import { cleanCompany, cleanEmail, cleanPersonName, cleanPosition, cleanProfileUrl, countryFromSlug, currentCompany, greetingName, nameKey, personKey, profileKey } from "./text";
 import type {
-  AiClassification, AiMessage, Analysis, CompanyRow, Contact, Dataset, HistoryEvent, LogEntry, Profile, RawConnection, Tracking,
+  AiClassification, AiMessage, Analysis, CompanyRow, Contact, Dataset, LogEntry, Profile, RawConnection, Tracking,
 } from "./types";
 
 export interface AnalysisInput {
@@ -18,6 +19,7 @@ export interface AnalysisInput {
   inbox?: Record<string, InboxOverride>;
   aiMessages: Record<string, AiMessage>;
   aiClassifications: Record<string, AiClassification>;
+  savedIds?: Iterable<string>;
   today: string;
 }
 
@@ -44,32 +46,118 @@ function completeness(r: RawConnection): number {
   return MERGE_FIELDS.reduce((n, f) => n + (r[f] ? 1 : 0), 0);
 }
 
-export function contactKey(r: RawConnection): string {
-  const { slug } = cleanProfileUrl(r.profileUrl);
-  if (slug) return `slug:${slug}`;
+function nameId(r: RawConnection): string {
   const key = nameKey(cleanPersonName(r.firstName, r.lastName).full);
-  return key ? `name:${key}|${cleanCompany(r.company).key}` : `row:${r.origin}:${r.sourceRow}`;
+  return key ? `name:${key}|${cleanCompany(r.company).key}` : "";
 }
 
-export function dedupe(records: RawConnection[]): { records: Array<{ id: string; record: RawConnection }>; removed: number } {
-  const ordered = [...records].sort((a, b) => (a.origin === b.origin ? 0 : a.origin === "linkedin" ? -1 : 1));
-  const byKey = new Map<string, RawConnection>();
-  let removed = 0;
-  for (const rec of ordered) {
-    const key = contactKey(rec);
-    const existing = byKey.get(key);
-    if (!existing) {
-      byKey.set(key, { ...rec, issues: [...rec.issues] });
-      continue;
-    }
-    removed += 1;
-    const [keep, drop] = completeness(existing) >= completeness(rec) ? [existing, rec] : [{ ...rec, issues: [...rec.issues] }, existing];
-    for (const f of MERGE_FIELDS) if (!keep[f] && drop[f]) keep[f] = drop[f];
-    if (!keep.companies && drop.companies) keep.companies = drop.companies;
-    keep.issues = [...new Set([...keep.issues, ...drop.issues, "duplicate_merged"])].filter((i) => !isResolved(i, keep)).sort();
-    byKey.set(key, keep);
+export function contactKey(r: RawConnection): string {
+  return profileKey(r.profileUrl) || nameId(r) || `row:${r.origin}:${r.sourceRow}`;
+}
+
+export interface PersonRecord {
+  id: string;
+  aliases: string[];
+  record: RawConnection;
+}
+
+function mergeRecords(first: RawConnection, second: RawConnection): RawConnection {
+  const [best, drop] = completeness(first) >= completeness(second) ? [first, second] : [second, first];
+  const keep = { ...best, issues: [...best.issues] };
+  for (const f of MERGE_FIELDS) if (!keep[f] && drop[f]) keep[f] = drop[f];
+  if (!keep.companies && drop.companies) keep.companies = drop.companies;
+  keep.issues = [...new Set([...keep.issues, ...drop.issues, "duplicate_merged"])].filter((i) => !isResolved(i, keep)).sort();
+  return keep;
+}
+
+const hasVanityUrl = (p: PersonRecord): boolean => p.id.startsWith("slug:");
+
+function connectedTogether(a: RawConnection, b: RawConnection): boolean {
+  const [x, y] = [parseDate(a.connectedOn), parseDate(b.connectedOn)];
+  return x !== null && y !== null && Math.abs(daysBetween(x, y)) <= 1;
+}
+
+function joinSamePerson(people: PersonRecord[]): PersonRecord[] {
+  const byName = new Map<string, PersonRecord[]>();
+  for (const p of people) {
+    const key = personKey(`${p.record.firstName} ${p.record.lastName}`);
+    if (!key) continue;
+    const list = byName.get(key);
+    if (list) list.push(p);
+    else byName.set(key, [p]);
   }
-  return { records: [...byKey.entries()].map(([id, record]) => ({ id, record })), removed };
+  const joined = new Set<PersonRecord>();
+  for (const list of byName.values()) {
+    const linked = list.filter(hasVanityUrl);
+    const unlinked = list.filter((p) => !hasVanityUrl(p));
+    for (const p of unlinked) {
+      const matches = linked.filter((q) => connectedTogether(p.record, q.record));
+      const target = matches[0];
+      if (!target || matches.length > 1 || unlinked.some((q) => q !== p && connectedTogether(q.record, target.record))) continue;
+      const url = target.record.profileUrl;
+      const ordered: [RawConnection, RawConnection] = p.record.origin === "linkedin" ? [p.record, target.record] : [target.record, p.record];
+      target.record = { ...mergeRecords(...ordered), profileUrl: url };
+      target.aliases.push(p.id);
+      joined.add(p);
+    }
+  }
+  return joined.size > 0 ? people.filter((p) => !joined.has(p)) : people;
+}
+
+export function dedupe(records: RawConnection[]): { records: PersonRecord[]; removed: number } {
+  const ordered = [...records].sort((a, b) => (a.origin === b.origin ? 0 : a.origin === "linkedin" ? -1 : 1));
+  const byKey = new Map<string, PersonRecord>();
+  for (const rec of ordered) {
+    const id = contactKey(rec);
+    const existing = byKey.get(id);
+    if (existing) existing.record = mergeRecords(existing.record, rec);
+    else byKey.set(id, { id, aliases: [], record: rec });
+  }
+  const people = joinSamePerson([...byKey.values()]);
+  return { records: people, removed: records.length - people.length };
+}
+
+function namePrefix(id: string): string {
+  return id.slice(0, id.indexOf("|") + 1);
+}
+
+export function keepSavedIds(people: PersonRecord[], saved: ReadonlySet<string>): PersonRecord[] {
+  const savedNames = new Map<string, string[]>();
+  for (const id of saved) {
+    if (!id.startsWith("name:")) continue;
+    const list = savedNames.get(namePrefix(id));
+    if (list) list.push(id);
+    else savedNames.set(namePrefix(id), [id]);
+  }
+  const taken = new Set(people.map((p) => p.id));
+  const sameName = new Map<string, number>();
+  const named = people.map((p) => {
+    const id = nameId(p.record);
+    const prefix = namePrefix(id);
+    sameName.set(prefix, (sameName.get(prefix) ?? 0) + 1);
+    return { p, id, prefix };
+  });
+  const oldId = new Map<PersonRecord, string>();
+  const byDate = [...named].sort((a, b) => (parseDate(a.p.record.connectedOn) ?? "9").localeCompare(parseDate(b.p.record.connectedOn) ?? "9") || a.p.id.localeCompare(b.p.id));
+  for (const { p, id, prefix } of byDate) {
+    if (saved.has(p.id)) continue;
+    const old = savedNames.get(prefix) ?? [];
+    const found = p.aliases.find((a) => saved.has(a))
+      ?? (hasVanityUrl(p) ? undefined : old.find((x) => x === id && !taken.has(x)))
+      ?? (sameName.get(prefix) === 1 ? old.find((x) => !taken.has(x)) : undefined);
+    if (!found) continue;
+    taken.add(found);
+    oldId.set(p, found);
+  }
+  return people.map((p) => (oldId.has(p) ? { ...p, id: oldId.get(p)! } : p));
+}
+
+function photoOf(photos: Record<string, string>, ids: string[]): string {
+  for (const id of ids) {
+    const photo = photos[id.slice(id.indexOf(":") + 1)];
+    if (photo) return photo;
+  }
+  return "";
 }
 
 function applyAiLabel<T extends string>(current: T, ai: string | undefined, allowed: (v: string) => boolean): { value: string; fromAi: boolean } {
@@ -81,10 +169,12 @@ export function analyze(input: AnalysisInput): Analysis {
   const { dataset, profile, overrides, today } = input;
   const prepared = prepareTargeting(profile.targeting);
   const builder = new MessageBuilder(profile);
-  const { records, removed } = dedupe(dataset.connections);
+  const { records: people, removed } = dedupe(dataset.connections);
+  const saved = new Set([...Object.keys(input.tracking), ...Object.keys(input.aiMessages), ...Object.keys(input.aiClassifications), ...(input.savedIds ?? [])]);
+  const records = keepSavedIds(people, saved);
   const messageData = hasMessageData(dataset);
 
-  const staged = records.map(({ id, record }) => {
+  const staged = records.map(({ id, aliases, record }) => {
     const name = cleanPersonName(record.firstName, record.lastName);
     const pos = cleanPosition(record.position);
     const co = currentCompany(record.company, record.companies);
@@ -108,6 +198,7 @@ export function analyze(input: AnalysisInput): Analysis {
 
     return {
       id,
+      photo: photoOf(dataset.photos, [contactKey(record), ...aliases]),
       name,
       pos,
       email,
@@ -134,16 +225,12 @@ export function analyze(input: AnalysisInput): Analysis {
   const counts = new Map<string, number>();
   for (const c of staged) for (const key of c.companyKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
 
-  const events: HistoryEvent[] = logEvents(input.log);
-  for (const c of staged) {
-    const t = input.tracking[c.id];
-    if (t) events.push(...trackingEvents(c.url.slug, c.name.full, t));
-  }
-  const index = new HistoryIndex(dataset, events);
-  const manual = manualDirections(dataset.messages, input.inbox ?? {});
+  const index = new HistoryIndex(dataset, logEvents(input.log));
+  const manual = manualDirections(dataset.messages, input.inbox ?? {}, contactSlugs(dataset));
 
   const contacts: Contact[] = staged.map((c) => {
-    const { history: tracked, matchedBy } = index.lookup(c.url.slug, c.name.full);
+    const tracking = input.tracking[c.id];
+    const { history: tracked, matchedBy } = index.lookup(c.url.slug, c.name.full, tracking ? trackingEvents(c.url.slug, c.name.full, tracking) : []);
     const direction = (c.url.slug ? manual.get(c.url.slug) : undefined) ?? manual.get(personKey(c.name.full));
     const history = direction ? { ...tracked, lastDirection: direction } : tracked;
     const { mode, advice, adviceAr } = outreachMode(history, today, messageData);
@@ -193,6 +280,7 @@ export function analyze(input: AnalysisInput): Analysis {
       greetingName: gName,
       profileUrl: c.url.url,
       slug: c.url.slug,
+      photo: c.photo,
       email: c.email.email,
       emailValid: c.email.valid,
       companyClean: c.companyClean,
@@ -229,7 +317,7 @@ export function analyze(input: AnalysisInput): Analysis {
       score: score.score,
       bucket: score.bucket,
       scoreBreakdown: score.breakdown,
-      tracking: input.tracking[c.id] ?? newTracking(),
+      tracking: tracking ?? newTracking(),
       ai: ai && ai.mode === mode ? ai : null,
       aiClassified: c.aiClassified,
     };

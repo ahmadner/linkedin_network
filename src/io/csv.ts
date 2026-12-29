@@ -1,4 +1,5 @@
-export function parseCsv(text: string): string[][] {
+export function parseCsv(text: string, delimiter = ","): string[][] {
+  const separator = delimiter.charCodeAt(0);
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -27,7 +28,7 @@ export function parseCsv(text: string): string[][] {
     if (ch === 34 && field === "") {
       quoted = true;
       i += 1;
-    } else if (ch === 44) {
+    } else if (ch === separator) {
       row.push(field);
       field = "";
       i += 1;
@@ -41,7 +42,7 @@ export function parseCsv(text: string): string[][] {
       let j = i + 1;
       while (j < n) {
         const c = text.charCodeAt(j);
-        if (c === 44 || c === 10 || c === 13) break;
+        if (c === separator || c === 10 || c === 13) break;
         j += 1;
       }
       field += text.slice(i, j);
@@ -65,8 +66,13 @@ export interface Table {
 const normalizeHeader = (h: string): string => h.replace(/^﻿/, "").trim().toLowerCase().replace(/\s+/g, " ");
 
 export function tableFrom(text: string, isHeader: (cells: string[]) => boolean): Table | null {
-  const all = parseCsv(text);
-  const start = all.findIndex((cells) => isHeader(cells.map(normalizeHeader)));
+  let all: string[][] = [];
+  let start = -1;
+  for (const delimiter of [",", ";", "\t"]) {
+    all = parseCsv(text, delimiter);
+    start = all.findIndex((cells) => isHeader(cells.map(normalizeHeader)));
+    if (start >= 0) break;
+  }
   if (start < 0) return null;
   const header = all[start]!.map(normalizeHeader);
   const kept = all.map((r, i) => [r, i + 1] as const).slice(start + 1).filter(([r]) => r.some((c) => c.trim() !== ""));
@@ -91,7 +97,7 @@ export function cell(row: string[], index: number): string {
 export function toCsv(header: string[], rows: Array<Array<string | number | null>>): string {
   const esc = (v: string | number | null): string => {
     const s = v === null ? "" : String(v);
-    const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+    const safe = typeof v === "string" && /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
     return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
   return "﻿" + [header, ...rows].map((r) => r.map(esc).join(",")).join("\r\n") + "\r\n";
@@ -104,6 +110,9 @@ export function decodeBytes(bytes: Uint8Array): string {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    return new TextDecoder("windows-1256").decode(bytes);
+    const text = new TextDecoder("utf-8").decode(bytes);
+    const broken = text.split("\ufffd").length - 1;
+    const intact = text.replace(/[\u0000-\u007f\ufffd]/g, "").length;
+    return intact > broken ? text : new TextDecoder("windows-1256").decode(bytes);
   }
 }
