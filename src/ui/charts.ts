@@ -44,11 +44,12 @@ interface Frame {
   y(value: number): number;
 }
 
-function niceMax(value: number): number {
+export function niceMax(value: number): number {
   if (value <= 4) return 4;
-  const pow = 10 ** Math.floor(Math.log10(value));
-  const step = [1, 2, 2.5, 5, 10].map((m) => m * pow).find((s) => s * 4 >= value) ?? pow * 10;
-  return step * 4;
+  const quarter = value / 4;
+  const pow = 10 ** Math.floor(Math.log10(quarter));
+  const step = [1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10].find((m) => m * pow >= quarter) ?? 10;
+  return step * pow * 4;
 }
 
 function frame(width: number, height: number, top: number): Frame {
@@ -289,6 +290,6 @@ export function lineChart(title: string, series: ColumnSeries[], points: ColumnP
 
 export function barFill(ratio: number, className = ""): HTMLElement {
   const el = h("span", { class: className ? `bar ${className}` : "bar" });
-  el.style.inlineSize = `${Math.round(Math.min(1, Math.max(0, ratio)) * 100)}%`;
+  el.style.inlineSize = ratio > 0 ? `${Math.max(1, Math.round(Math.min(1, ratio) * 100))}%` : "0%";
   return el;
 }

@@ -51,6 +51,12 @@ export function awaitingMe(c: Pick<Contact, "history" | "tracking">): boolean {
   return c.history.lastDirection === "them -> me" && c.history.sentByMe + c.history.received > 0 && c.tracking.status !== "Closed - no fit";
 }
 
+export const FOLLOW_UP_AFTER_DAYS = 7;
+
+export function awaitingThem(c: Pick<Contact, "history" | "tracking" | "mode">): boolean {
+  return c.mode === "nudge" && c.history.lastDirection !== "them -> me" && c.history.lastDirection !== "done" && c.tracking.status !== "Closed - no fit";
+}
+
 export const SENT_STATUSES = new Set(["Note sent", "Message sent", "Follow-up sent", "Replied", "Meeting booked", "Referred"]);
 export const REPLIED_STATUSES = new Set(["Replied", "Meeting booked", "Referred"]);
 
@@ -129,7 +135,7 @@ function messageEvent(m: StoredMessage): AppliedEvent {
 
 function invitationEvent(i: StoredInvitation): AppliedEvent {
   return {
-    at: i.at.slice(0, 10) || null,
+    at: localDay(i.at) || null,
     outgoing: i.outgoing,
     kind: "invitation",
     source: i.origin === "linkedin" ? "LinkedIn sync" : "Invitations.csv",
@@ -155,8 +161,8 @@ export function outreachMode(h: ContactHistory, today: string, messageData: bool
   const whenAr = days === null ? "تاريخ مش معروف" : agoAr(days);
 
   if (h.sentByMe > 0 && h.received === 0) {
-    if (days !== null && days < 30) {
-      return { mode: "nudge", advice: `You wrote ${when} and got no reply - do not write again yet, wait at least a month`, adviceAr: `بعتتله ${whenAr} وما رد. لا تبعت هلأ، استنى شهر على الأقل.` };
+    if (days !== null && days < FOLLOW_UP_AFTER_DAYS) {
+      return { mode: "nudge", advice: `You wrote ${when} and got no reply - do not write again yet, wait at least a week`, adviceAr: `بعتتله ${whenAr} وما رد. لا تبعت هلأ، استنى أسبوع على الأقل.` };
     }
     return { mode: "nudge", advice: `You wrote ${when} and never got a reply - one short nudge only, do not repeat the pitch`, adviceAr: `بعتتله ${whenAr} وما رد أبدًا. ابعت تذكير قصير وحدة بس، بدون ما تعيد العرض.` };
   }

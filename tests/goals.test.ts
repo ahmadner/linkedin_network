@@ -81,10 +81,10 @@ describe("company plans", () => {
     expect(new PlayWriter(profile()).build({ kind: "direct", person: zain, target: null, company: "زين" }).en).toContain("Backend Developer");
   });
 
-  it("does not ask someone who still owes me an answer from this month", () => {
+  it("does not ask someone who still owes me an answer from this week", () => {
     const waiting = (daysSinceContact: number) => person("w", { mode: "nudge", daysSinceContact, history: { sentByMe: 1 } });
     expect(companyPlays([waiting(5)], [company("acme", "Acme")], profile())).toHaveLength(0);
-    expect(companyPlays([waiting(45)], [company("acme", "Acme")], profile())).toHaveLength(1);
+    expect(companyPlays([waiting(8)], [company("acme", "Acme")], profile())).toHaveLength(1);
   });
 });
 

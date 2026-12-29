@@ -5,7 +5,7 @@ import { AGE_BANDS, buildInsights, FUNNEL_BENCHMARK, type AgeBand, type Bottlene
 import { GAP_KIND_LABEL, GAP_LEVEL_LABEL, type Gap } from "../../core/opportunities";
 import type { Contact } from "../../core/types";
 import { barFill, columnChart, lineChart } from "../charts";
-import { ago, avatar, badge, lastDataAt, linkedinLinks, type Ctx } from "../context";
+import { ago, avatar, badge, counted, DAY_FORMS, HOUR_FORMS, lastDataAt, linkedinLinks, type Ctx } from "../context";
 import { fmtNumber, h } from "../dom";
 import { icon, type IconName } from "../icons";
 import { openContact, showContacts, type Preset } from "./contacts";
@@ -48,8 +48,8 @@ function percent(part: number, whole: number): number {
 function duration(hours: number | null): string {
   if (hours === null) return "—";
   if (hours < 1) return "أقل من ساعة";
-  if (hours < 24) return `${Math.round(hours)} ساعة`;
-  return `${Math.round(hours / 24)} يوم`;
+  if (Math.round(hours) < 24) return counted(Math.round(hours), HOUR_FORMS);
+  return counted(Math.round(hours / 24), DAY_FORMS);
 }
 
 function shortDay(iso: string): string {
@@ -91,11 +91,11 @@ function stepView(ctx: Ctx, step: Step, i: Insights): StepView {
       };
     }
     case "post_due":
-      return { icon: "calendar", title: `انشر ${fmtNumber(step.count)} منشور موعده اليوم أو فات`, why: "المنشورات مجدولة وجاهزة، ضل بس تنشرها.", action: ["افتح المحتوى", () => ctx.go("content")] };
+      return { icon: "calendar", title: `انشر ${fmtNumber(step.count)} منشور موعده اليوم أو فات`, why: "إجا موعدها. راجعها، وانشرها أو غيّر الموعد.", action: ["افتح المحتوى", () => ctx.go("content")] };
     case "sync":
       return { icon: "refresh", title: "حدّث بياناتك من LinkedIn", why: `آخر تحديث ${ago(step.count)}، فالردود والأرقام هون ممكن تكون ناقصة.`, action: ["روح للمزامنة", () => ctx.go("data")] };
     case "follow_up":
-      return { icon: "refresh", title: `تابع مع ${fmtNumber(step.count)} شخص ما ردوا`, why: "بعتتلهم من أكثر من أسبوع. رسالة متابعة قصيرة وحدة بترجع المحادثة.", action: ["شوف مين", () => showContacts(ctx, "waiting")] };
+      return { icon: "refresh", title: `تابع مع ${fmtNumber(step.count)} شخص ما ردوا`, why: "بعتتلهم من أكثر من أسبوع. رسالة متابعة قصيرة وحدة بترجع المحادثة.", action: ["شوف مين", () => showContacts(ctx, "follow_up")] };
     case "post": {
       const last = content.daysSinceLast === null ? "وما في منشورات مسجلة لسا" : `وآخر منشور ${ago(content.daysSinceLast)}`;
       return {
@@ -118,9 +118,9 @@ function stepView(ctx: Ctx, step: Step, i: Insights): StepView {
       };
     }
     case "start":
-      return { icon: "send", title: `ابدأ مع ${fmtNumber(step.count)} شخص من أهم ناسك`, why: "أولوية A و B حسب أهدافك، وما في بينكم تواصل قريب.", action: ["شوف مين", () => showContacts(ctx, "fresh")] };
+      return { icon: "send", title: `ابدأ مع ${fmtNumber(step.count)} شخص من أهم ناسك`, why: "أولوية A و B حسب أهدافك، وما في بينكم تواصل قريب.", action: ["شوف مين", () => showContacts(ctx, "start")] };
     case "close_stale":
-      return { icon: "check", title: `نظّف ${fmtNumber(step.count)} محادثة قديمة`, why: "رسائل صار لها أكثر من شهر بدون رد. رد بسطر أو سكّرها من صفحة الشخص، عشان قائمتك تضل دقيقة.", action: ["افتحها", () => showContacts(ctx, "reply")] };
+      return { icon: "check", title: `نظّف ${fmtNumber(step.count)} محادثة قديمة`, why: "رسائل صار لها أكثر من شهر بدون رد. رد بسطر أو سكّرها من صفحة الشخص، عشان قائمتك تضل دقيقة.", action: ["افتحها", () => showContacts(ctx, "stale")] };
   }
 }
 
@@ -170,16 +170,16 @@ function pulseRow(ctx: Ctx, i: Insights): HTMLElement {
   return h("div", { class: "kpis pulse-row" },
     tile("بستنوا ردك", fmtNumber(backlog.fresh),
       backlog.fresh > 0 ? `${fmtNumber(backlog.freshImportant)} مهمين · أقدمهم ${ago(backlog.oldestFreshDays)}` : backlog.stale > 0 ? `و ${fmtNumber(backlog.stale)} أقدم من شهر` : "رديت على الكل",
-      null, () => showContacts(ctx, "reply"), backlog.freshImportant > 0 ? "hot" : ""),
+      null, () => showContacts(ctx, backlog.fresh === 0 && backlog.stale > 0 ? "stale" : "reply"), backlog.freshImportant > 0 ? "hot" : ""),
     tile("نسبة الرد على رسائلك", replies.rate === null ? "—" : `${replies.rate}%`,
       replies.started > 0 ? `${fmtNumber(replies.replied)} من ${fmtNumber(replies.started)} محادثة بدأتها بآخر 90 يوم` : "ما بدأت محادثات بآخر 90 يوم",
-      change(rateDiff, rateDiff === null ? "" : `${Math.abs(rateDiff)} نقطة`, true), () => ctx.go("outreach")),
+      change(rateDiff, rateDiff === null ? "" : `${Math.abs(rateDiff)} نقطة`, true), () => ctx.go("messages")),
     tile("سرعة ردك", duration(speed.medianHours),
       speed.samples > 0 ? `الوسيط على ${fmtNumber(speed.samples)} رد بآخر 90 يوم` : "ما في ردود بآخر 90 يوم",
       change(speedDiff, speedDiff === null ? "" : speedDiff === 0 ? "نفس السرعة" : `${speedDiff < 0 ? "أسرع" : "أبطأ"} بـ ${duration(Math.abs(speedDiff))}`, false), () => ctx.go("messages")),
     tile("ناس جدد بآخر 30 يوم", `+${fmtNumber(growth.last30)}`,
-      growth.last30 > 0 ? `${percent(growth.targeted30, growth.last30)}% منهم أولوية A أو B` : "ما انضاف حدا هالشهر",
-      change(growthDiff, `${fmtNumber(Math.abs(growthDiff ?? 0))} شخص`, true), () => showContacts(ctx, "")),
+      growth.last30 > 0 ? `${percent(growth.targeted30, growth.last30)}% منهم ضمن أهدافك` : "ما انضاف حدا هالشهر",
+      change(growthDiff, `${fmtNumber(Math.abs(growthDiff ?? 0))} شخص`, true), () => showContacts(ctx, "new")),
     tile("منشوراتك بآخر 30 يوم", `${fmtNumber(content.last30)} من ${fmtNumber(content.target30)}`,
       content.daysSinceLast === null ? "ما في منشورات مسجلة" : `آخر منشور ${ago(content.daysSinceLast)}`,
       change(postDiff, `${fmtNumber(Math.abs(postDiff ?? 0))} منشور`, true), () => ctx.go("content"), content.target30 > 0 && content.last30 < content.target30 / 2 ? "warn" : ""),
@@ -225,7 +225,7 @@ function funnelCard(ctx: Ctx, i: Insights): HTMLElement {
     ? "ما في حدا بأولوية A أو B لسا. عبّي أهدافك بملفك عشان تنحسب الأولويات."
     : bottleneck ? BOTTLENECK_ADVICE[bottleneck](rateOf(bottleIndex)) : "كل مرحلة فوق المعدل المطلوب. كمّل بنفس الوتيرة.";
   const action: Record<Bottleneck, [string, () => void]> = {
-    contacted: ["ابدأ مع الأولويات", () => showContacts(ctx, "fresh")],
+    contacted: ["ابدأ مع الأولويات", () => showContacts(ctx, "start")],
     replied: ["حسّن رسائلك", () => ctx.go("outreach")],
     converted: ["افتح المحادثات", () => ctx.go("messages")],
   };
@@ -242,13 +242,14 @@ function funnelCard(ctx: Ctx, i: Insights): HTMLElement {
           h("span", { class: "funnel-rate" }, bench === null ? "" : `${rateOf(index)}% من اللي قبل · الهدف ${Math.round(bench * 100)}%`, weak ? badge("هون بتوقف", "bad") : null),
         );
       })),
+      top > 0 ? h("p", { class: "muted small" }, "الأولوية هون محسوبة حسب أهدافك قبل خصم نقاط اللي راسلتهم، فالعدد ممكن يكون أكبر من A و B بجهات الاتصال.") : null,
       tracked ? null : h("p", { class: "muted small" }, "مرحلة الموعد بتنحسب من الحالة اللي بتحطها لكل شخص (في موعد أو رشّحني)، فما دخلت بتحديد وين بتوقف."),
       bottleneck ? h("div", { class: "row" }, h("button", { type: "button", class: "secondary small", onclick: action[bottleneck][1] }, action[bottleneck][0])) : null,
     ));
 }
 
 function backlogCard(ctx: Ctx, i: Insights): HTMLElement {
-  const { bands, total } = i.backlog;
+  const { bands, total, fresh, stale } = i.backlog;
   const late = bands.filter((b) => LATE_AFTER.includes(b.band));
   const lateCount = late.reduce((s, b) => s + b.count, 0);
   const lateImportant = late.reduce((s, b) => s + b.important, 0);
@@ -264,7 +265,9 @@ function backlogCard(ctx: Ctx, i: Insights): HTMLElement {
         return { label: BAND_LABEL[band], title: BAND_TITLE[band], values: [row.important, row.count - row.important] };
       }),
       { stacked: true, summary: takeaway, labelHeader: "عمر الرسالة" }),
-    "", total > 0 ? h("button", { type: "button", class: "link", onclick: () => showContacts(ctx, "reply") }, "شوف الكل") : null);
+    "", total > 0 ? h("span", { class: "row tight wrap" },
+      fresh > 0 ? h("button", { type: "button", class: "link", onclick: () => showContacts(ctx, "reply") }, `آخر شهر (${fmtNumber(fresh)})`) : null,
+      stale > 0 ? h("button", { type: "button", class: "link", onclick: () => showContacts(ctx, "stale") }, `أقدم (${fmtNumber(stale)})`) : null) : null);
 }
 
 function growthCard(i: Insights): HTMLElement {
@@ -274,9 +277,9 @@ function growthCard(i: Insights): HTMLElement {
   const share = percent(targeted, all);
   const takeaway = all === 0
     ? "ما انضاف حدا لشبكتك بآخر 12 شهر. ابعت دعوات لناس بمجالك من صفحة الإرسال."
-    : `انضاف ${fmtNumber(all)} شخص بآخر 12 شهر، ${share}% منهم من الفئات المستهدفة (A و B). ${share < 30 ? "ركّز دعواتك الجاية على ناس بأهدافك." : "نموك ماشي باتجاه أهدافك."}`;
+    : `انضاف ${fmtNumber(all)} شخص بآخر 12 شهر، ${share}% منهم ضمن أهدافك. ${share < 30 ? "ركّز دعواتك الجاية على ناس بأهدافك." : "نموك ماشي باتجاه أهدافك."}`;
   return chartCard("مين عم ينضاف لشبكتك", takeaway,
-    columnChart("مين عم ينضاف لشبكتك", [{ name: "أولوية A و B", className: "s1" }, { name: "غيرهم", className: "s-muted" }],
+    columnChart("مين عم ينضاف لشبكتك", [{ name: "ضمن أهدافك", className: "s1" }, { name: "غيرهم", className: "s-muted" }],
       months.map((m) => ({ label: shortMonth(m.month), title: m.month, values: [m.targeted, m.other] })),
       { stacked: true, summary: takeaway, labelHeader: "الشهر" }));
 }
@@ -409,9 +412,9 @@ export function renderHome(ctx: Ctx): HTMLElement {
       taskCard(ctx, "ردّ عليهم", "message", "آخر رسالة كانت منهم خلال آخر شهر. المهمين أول، وبعدهم الأحدث.",
         backlog.queue.slice(0, LIST_SIZE).map((c) => ({ contact: c, note: [ago(c.daysSinceContact), lastFrom(c)].filter(Boolean).join(" · ") })), backlog.fresh, "reply", "ما في حدا بستنى ردك. ممتاز!"),
       taskCard(ctx, "تابع معهم", "refresh", "بعتتلهم من أكثر من أسبوع وما ردوا. رسالة متابعة قصيرة بتكفي.",
-        followUps.slice(0, LIST_SIZE).map((s) => ({ contact: s.contact, note: `بعتتله ${ago(s.contact.daysSinceContact)}` })), followUps.length, "waiting", "ما في متابعات مستحقة هلأ."),
+        followUps.top.slice(0, LIST_SIZE).map((s) => ({ contact: s.contact, note: `بعتتله ${ago(s.contact.daysSinceContact)}` })), followUps.total, "follow_up", "ما في متابعات مستحقة هلأ."),
       taskCard(ctx, "ابدأ معهم", "send", "أهم ناس بشبكتك حسب أهدافك، وما في تواصل قريب بينكم.",
-        starts.slice(0, LIST_SIZE).map((s) => ({ contact: s.contact, note: s.action === "reconnect" ? `آخر تواصل ${ago(s.contact.daysSinceContact)}` : s.contact.archetypeLabel })), starts.length, "fresh", "عبّي أهدافك بملفك عشان تطلعلك اقتراحات."),
+        starts.top.slice(0, LIST_SIZE).map((s) => ({ contact: s.contact, note: s.action === "reconnect" ? `آخر تواصل ${ago(s.contact.daysSinceContact)}` : s.contact.archetypeLabel })), starts.total, "start", "عبّي أهدافك بملفك عشان تطلعلك اقتراحات."),
     ),
     setupCard(ctx, true),
   );

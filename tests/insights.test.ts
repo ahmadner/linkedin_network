@@ -3,7 +3,7 @@ import type { Draft, Post } from "../src/core/content";
 import { emptyHistory } from "../src/core/history";
 import { ageBand, buildInsights, contentPulse, networkGrowthSplit, outreachFunnel, replyBacklog, replyRate, replySpeed, weeklyPulse } from "../src/core/insights";
 import { defaultProfile } from "../src/core/profile";
-import type { Bucket, Contact, ContactHistory, StoredMessage, Tracking } from "../src/core/types";
+import type { Bucket, Contact, ContactHistory, OutreachMode, StoredMessage, Tracking } from "../src/core/types";
 
 const TODAY = "2026-11-28";
 
@@ -16,13 +16,15 @@ function msg(conv: string, at: string, outgoing: boolean, who = conv): StoredMes
   return { id: `m${seq}`, conversationId: conv, at, outgoing, from: outgoing ? me : party, to: outgoing ? [party] : [me], content: "", origin: "export" };
 }
 
-function person(id: string, patch: { bucket?: Bucket; days?: number | null; recruiter?: boolean; connected?: string | null; history?: Partial<ContactHistory>; tracking?: Partial<Tracking> } = {}): Contact {
+function person(id: string, patch: { bucket?: Bucket; fit?: Bucket; mode?: OutreachMode; days?: number | null; recruiter?: boolean; connected?: string | null; history?: Partial<ContactHistory>; tracking?: Partial<Tracking> } = {}): Contact {
   return {
     id,
     fullName: id,
     companyKeys: [],
     companyAliases: [],
     bucket: patch.bucket ?? "C",
+    fitBucket: patch.fit ?? patch.bucket ?? "C",
+    mode: patch.mode ?? "cold",
     score: 0,
     isRecruiter: patch.recruiter ?? false,
     daysSinceContact: patch.days ?? null,
