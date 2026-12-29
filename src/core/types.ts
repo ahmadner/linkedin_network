@@ -109,6 +109,8 @@ export interface SyncState {
   lastSyncAt: string;
   newestConnectionAt: string;
   newestMessageAt: string;
+  historyAt: string;
+  historyTriedAt: string;
 }
 
 export interface ImportMeta {

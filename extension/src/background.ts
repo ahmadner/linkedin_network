@@ -1,13 +1,13 @@
 import {
-  CONNECTION_ENDPOINTS, conversationsPageUrl, findGraphqlUrls, messagesUrl, parseConnections, parseConversations, parseMe, parseMessages,
-  VOYAGER, type ParsedConversation, type QueryIds,
+  categoryPageUrl, CONNECTION_ENDPOINTS, conversationsPageUrl, findGraphqlUrls, graphqlFailed, messagesUrl, nextCursorOf, parseConnections, parseConversations,
+  parseMe, parseMessages, pickMessengerQueries, threadPageUrl, VOYAGER, type MessengerQueries, type ParsedConversation, type QueryIds,
 } from "./linkedin";
 import type { BridgedRequest, CollectedConnection, CollectedMessage, ErrorResponse, JobStatus, Request, SyncOptions, SyncSince } from "./protocol";
 import { clearCollected, count, loadJob, loadPostsJob, page, putConnections, putMessages, saveJob } from "./store";
 import { messagesSinceMs, sanitizeOptions } from "./options";
 import { OUTBOX_ALARM, outboxStatus, processOutbox, readCandidates, startOutbox, stopOutbox } from "./outbox";
 import { cancelPosts, POSTS_ALARM, runPostsJob, startPosts } from "./postsSync";
-import { closeTabs, FEED_URL, isFatal, linkedinTab as sharedLinkedinTab, openTab as openSharedTab, pageRequest, resourceUrls, sleep, StopError } from "./tab";
+import { closeTabs, FEED_URL, isFatal, linkedinTab as sharedLinkedinTab, messengerQueryNames, openTab as openSharedTab, pageRequest, resourceUrls, sleep, StopError } from "./tab";
 
 declare const __TOOL_ORIGINS__: string[];
 declare const __TOOL_PREFIXES__: string[];
@@ -17,6 +17,9 @@ const MESSAGING_URL = "https://www.linkedin.com/messaging/";
 const MAX_CONNECTION_PAGES = 1000;
 const MAX_THREAD_FAILURES = 5;
 const RESUME_WINDOW_MS = 30 * 60_000;
+const QUERY_ATTEMPTS = 4;
+const RECENT_CATEGORIES = ["PRIMARY_INBOX", "SECONDARY_INBOX"];
+const ALL_CATEGORIES = [...RECENT_CATEGORIES, "INMAIL", "ARCHIVED"];
 const DAY_MS = 24 * 60 * 60_000;
 const GRAPHQL_PATTERN = "https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql*";
 
@@ -124,21 +127,111 @@ async function freshQueryIds(dropStored: boolean): Promise<{ tabId: number; ids:
   return { tabId, ids: found };
 }
 
+async function storedQueries(): Promise<MessengerQueries | null> {
+  return ((await chrome.storage.local.get("messengerQueries")).messengerQueries as MessengerQueries | undefined) ?? null;
+}
+
+async function discoverQueries(tabId: number): Promise<MessengerQueries | null> {
+  for (let attempt = 0; attempt < QUERY_ATTEMPTS; attempt += 1) {
+    if (cancelRequested) throw new StopError("cancelled");
+    const queries = pickMessengerQueries(await messengerQueryNames(tabId));
+    if (queries) {
+      await chrome.storage.local.set({ messengerQueries: queries });
+      return queries;
+    }
+    await sleep(2000);
+  }
+  return null;
+}
+
+async function graphql(tabId: number, url: string): Promise<unknown> {
+  const body = await pageFetch(tabId, url);
+  if (graphqlFailed(body)) throw new Error("LinkedIn did not accept the messages request");
+  return body;
+}
+
+async function keepConversationPage(job: JobStatus, conversations: Map<string, ParsedConversation>, body: unknown, sinceMs: number): Promise<ParsedConversation[]> {
+  const items = parseConversations(body);
+  for (const c of items) conversations.set(c.urn, c);
+  const inline = parseMessages(body, new Map(items.map((c) => [c.urn, c])), job.owner).filter((m) => Date.parse(m.at) > sinceMs);
+  if (inline.length > 0) await putMessages(inline);
+  job.counts.conversations = conversations.size;
+  job.counts.messages = await count("messages");
+  await chrome.storage.local.set({ conversations: [...conversations.values()] });
+  return items;
+}
+
+async function startThreads(job: JobStatus): Promise<void> {
+  job.phase = "messages";
+  job.cursor.conversationIndex = 0;
+  await save(job);
+}
+
+async function readCategories(job: JobStatus, tabId: number, queries: MessengerQueries, sinceMs: number): Promise<void> {
+  job.phase = "conversations";
+  const conversations = new Map((await loadConversations()).map((c) => [c.urn, c]));
+  for (const category of sinceMs > 0 ? RECENT_CATEGORIES : ALL_CATEGORIES) {
+    const seen = new Set<string>();
+    let cursor = "";
+    while (seen.size < job.options.maxConversations) {
+      const body = await graphql(tabId, categoryPageUrl(queries, job.owner.memberId, category, cursor));
+      const items = await keepConversationPage(job, conversations, body, sinceMs);
+      const fresh = items.filter((c) => !seen.has(c.urn));
+      for (const c of items) seen.add(c.urn);
+      await save(job);
+      await politeDelay();
+      cursor = nextCursorOf(body);
+      if (!cursor || fresh.length === 0 || items.some((c) => c.lastActivityAt <= sinceMs)) break;
+    }
+    if (seen.size >= job.options.maxConversations) note(job, `Stopped at ${job.options.maxConversations} conversations`);
+  }
+  await startThreads(job);
+}
+
+async function syncByQueries(job: JobStatus, tabId: number, queries: MessengerQueries, sinceMs: number): Promise<void> {
+  if (job.phase !== "messages") await readCategories(job, tabId, queries, sinceMs);
+  const complete = await readThreads(job, sinceMs, (urn) => graphql(tabId, threadPageUrl(queries, urn)));
+  job.history = sinceMs === 0 && complete;
+}
+
+async function syncWithQueries(job: JobStatus, sinceMs: number): Promise<boolean> {
+  if (!job.owner.memberId) return false;
+  const stored = await storedQueries();
+  let tabId = await linkedinTab(FEED_URL);
+  if (stored) {
+    try {
+      await syncByQueries(job, tabId, stored, sinceMs);
+      return true;
+    } catch (error) {
+      if (isFatal(error)) throw error;
+      await chrome.storage.local.remove("messengerQueries");
+    }
+  }
+  let queries = await discoverQueries(tabId);
+  if (!queries) {
+    tabId = await linkedinTab(MESSAGING_URL);
+    queries = await discoverQueries(tabId);
+  }
+  if (!queries) return false;
+  try {
+    await syncByQueries(job, tabId, queries, sinceMs);
+    return true;
+  } catch (error) {
+    if (isFatal(error)) throw error;
+    await chrome.storage.local.remove("messengerQueries");
+    return false;
+  }
+}
+
 async function readConversations(job: JobStatus, tabId: number, ids: QueryIds, sinceMs: number): Promise<void> {
   job.phase = "conversations";
   const conversations = new Map((await loadConversations()).map((c) => [c.urn, c]));
   let before = job.cursor.conversationsBefore;
   while (conversations.size < job.options.maxConversations) {
     const body = await pageFetch(tabId, conversationsPageUrl(ids.conversations, before));
-    const pageItems = parseConversations(body);
-    const fresh = pageItems.filter((c) => !conversations.has(c.urn));
-    for (const c of pageItems) conversations.set(c.urn, c);
-    const byUrn = new Map(pageItems.map((c) => [c.urn, c]));
-    const inline = parseMessages(body, byUrn, job.owner).filter((m) => Date.parse(m.at) > sinceMs);
-    if (inline.length > 0) await putMessages(inline);
-    job.counts.conversations = conversations.size;
-    job.counts.messages = await count("messages");
-    await chrome.storage.local.set({ conversations: [...conversations.values()] });
+    const known = new Set(conversations.keys());
+    const pageItems = await keepConversationPage(job, conversations, body, sinceMs);
+    const fresh = pageItems.filter((c) => !known.has(c.urn));
     const oldest = pageItems[pageItems.length - 1]?.lastActivityAt ?? 0;
     if (oldest === 0 || oldest <= sinceMs) break;
     if (fresh.length === 0) {
@@ -151,12 +244,10 @@ async function readConversations(job: JobStatus, tabId: number, ids: QueryIds, s
     await politeDelay();
   }
   if (conversations.size >= job.options.maxConversations) note(job, `Stopped at ${job.options.maxConversations} conversations`);
-  job.phase = "messages";
-  job.cursor.conversationIndex = 0;
-  await save(job);
+  await startThreads(job);
 }
 
-async function readThreads(job: JobStatus, tabId: number, ids: QueryIds, sinceMs: number): Promise<void> {
+async function readThreads(job: JobStatus, sinceMs: number, fetchThread: (conversationUrn: string) => Promise<unknown>): Promise<boolean> {
   const changed = (await loadConversations()).filter((c) => c.lastActivityAt > sinceMs);
   const byUrn = new Map(changed.map((c) => [c.urn, c]));
   let failures = 0;
@@ -164,7 +255,7 @@ async function readThreads(job: JobStatus, tabId: number, ids: QueryIds, sinceMs
   for (let i = job.cursor.conversationIndex; i < changed.length; i += 1) {
     const conv = changed[i]!;
     try {
-      const items: CollectedMessage[] = parseMessages(await pageFetch(tabId, messagesUrl(ids.messages, conv.urn)), byUrn, job.owner, conv.urn).filter((m) => Date.parse(m.at) > sinceMs);
+      const items: CollectedMessage[] = parseMessages(await fetchThread(conv.urn), byUrn, job.owner, conv.urn).filter((m) => Date.parse(m.at) > sinceMs);
       if (items.length > 0) await putMessages(items);
       failures = 0;
     } catch (error) {
@@ -173,7 +264,7 @@ async function readThreads(job: JobStatus, tabId: number, ids: QueryIds, sinceMs
       skipped += 1;
       if (failures >= MAX_THREAD_FAILURES) {
         note(job, `Stopped reading full threads after ${MAX_THREAD_FAILURES} failed requests in a row (${error instanceof Error ? error.message : String(error)}). The latest message of each conversation was still saved.`);
-        return;
+        return false;
       }
     }
     job.cursor.conversationIndex = i + 1;
@@ -182,9 +273,12 @@ async function readThreads(job: JobStatus, tabId: number, ids: QueryIds, sinceMs
     await politeDelay();
   }
   if (skipped > 0) note(job, `${skipped} conversations could not be read in full and were skipped.`);
+  return true;
 }
 
 async function syncMessages(job: JobStatus): Promise<void> {
+  const sinceMs = messagesSinceMs(job.since.newestMessageAt, job.options.quick === true);
+  if (await syncWithQueries(job, sinceMs)) return;
   let tabId = await linkedinTab(MESSAGING_URL);
   await sleep(4000);
   let ids = await discoverQueryIds(tabId);
@@ -193,7 +287,6 @@ async function syncMessages(job: JobStatus): Promise<void> {
     note(job, "Message history was not read: LinkedIn messaging did not load in the background tab. Open linkedin.com/messaging once in this browser, then sync again.");
     return;
   }
-  const sinceMs = messagesSinceMs(job.since.newestMessageAt, job.options.quick === true);
 
   if (job.phase !== "messages") {
     try {
@@ -212,7 +305,7 @@ async function syncMessages(job: JobStatus): Promise<void> {
     note(job, "Only the latest message of each conversation was read. Open any conversation on linkedin.com/messaging, then sync again for full threads.");
     return;
   }
-  await readThreads(job, tabId, ids, sinceMs);
+  await readThreads(job, sinceMs, (urn) => pageFetch(tabId, messagesUrl(ids.messages, urn)));
 }
 
 async function runJob(): Promise<void> {
@@ -291,7 +384,7 @@ function sanitizeSince(value: Partial<SyncSince> | undefined): SyncSince {
 async function handle(request: Request): Promise<unknown> {
   switch (request.type) {
     case "hello":
-      return { ok: true, version: chrome.runtime.getManifest().version, job: await loadJob(), features: ["posts"], postsJob: await loadPostsJob() };
+      return { ok: true, version: chrome.runtime.getManifest().version, job: await loadJob(), features: ["posts", "history"], postsJob: await loadPostsJob() };
     case "status":
       return { ok: true, job: await loadJob() };
     case "start":

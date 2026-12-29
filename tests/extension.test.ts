@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import targets from "../extension/targets.json";
-import { conversationsPageUrl, findGraphqlUrls, messagesUrl, parseConnections, parseConversations, parseMe, parseMessages } from "../extension/src/linkedin";
+import { categoryPageUrl, conversationsPageUrl, findGraphqlUrls, graphqlFailed, messagesUrl, nextCursorOf, pickMessengerQueries, threadPageUrl, parseConnections, parseConversations, parseMe, parseMessages } from "../extension/src/linkedin";
 
 describe("extension parsers", () => {
   it("reads normalized connection pages", () => {
@@ -140,6 +140,31 @@ describe("extension parsers", () => {
     ]);
     expect(urls.conversations).toContain("bbb2");
     expect(urls.messages).toBe("");
+  });
+});
+
+describe("messenger history queries", () => {
+  const names = { "find-conversations-by-category": "messengerConversations.a1", "find-conversations-by-category-v2": "messengerConversations.b2", "sync-messages": "messengerMessages.c3" };
+
+  it("picks the paged conversation query by name", () => {
+    expect(pickMessengerQueries(names)).toEqual({ conversations: "messengerConversations.b2", messages: "messengerMessages.c3" });
+    expect(pickMessengerQueries({ "sync-messages": "messengerMessages.c3" })).toBeNull();
+  });
+
+  it("builds page and thread urls", () => {
+    const queries = pickMessengerQueries(names)!;
+    const first = categoryPageUrl(queries, "ME", "PRIMARY_INBOX", "");
+    expect(first).toContain("queryId=messengerConversations.b2&variables=(query:(predicateUnions:List((conversationCategoryPredicate:(category:PRIMARY_INBOX)))),count:20,mailboxUrn:urn%3Ali%3Afsd_profile%3AME)");
+    expect(categoryPageUrl(queries, "ME", "PRIMARY_INBOX", "a(b)=")).toContain(",nextCursor:a%28b%29%3D)");
+    expect(threadPageUrl(queries, "urn:li:msg_conversation:(x,2-a)")).toContain("queryId=messengerMessages.c3&variables=(conversationUrn:urn%3Ali%3Amsg_conversation%3A%28x%2C2-a%29)");
+  });
+
+  it("reads the next cursor and spots refused requests", () => {
+    expect(nextCursorOf({ data: { _type: "x", messengerConversationsByCategoryQuery: { elements: [], metadata: { nextCursor: "abc" } } } })).toBe("abc");
+    expect(nextCursorOf({ data: { q: { metadata: { nextCursor: null } } } })).toBe("");
+    expect(graphqlFailed({ errors: [{ message: "bad" }], data: {} })).toBe(true);
+    expect(graphqlFailed(null)).toBe(true);
+    expect(graphqlFailed({ data: {} })).toBe(false);
   });
 });
 

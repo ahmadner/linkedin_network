@@ -110,3 +110,32 @@ export async function resourceUrls(tabId: number): Promise<string[]> {
   });
   return (injection?.result as string[] | undefined) ?? [];
 }
+
+export async function messengerQueryNames(tabId: number): Promise<Record<string, string>> {
+  const [injection] = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: async (): Promise<Record<string, string>> => {
+      const documents = [document];
+      for (const frame of Array.from(document.querySelectorAll("iframe"))) {
+        try {
+          if (frame.contentDocument) documents.push(frame.contentDocument);
+        } catch {
+          continue;
+        }
+      }
+      const sources = new Set(documents.flatMap((d) => Array.from(d.querySelectorAll<HTMLScriptElement>("script[src]"), (s) => s.src)));
+      const found: Record<string, string> = {};
+      await Promise.all([...sources].filter((src) => src.startsWith("https://static.licdn.com/")).map(async (src) => {
+        try {
+          const text = await (await fetch(src)).text();
+          for (const m of text.matchAll(/id:"(messenger(?:Conversations|Messages)\.[0-9a-f]+)",typeName:"[^"]*",name:"([^"]+)"/g)) found[m[2]!] = m[1]!;
+        } catch {
+          return;
+        }
+      }));
+      return found;
+    },
+  });
+  return (injection?.result as Record<string, string> | undefined) ?? {};
+}

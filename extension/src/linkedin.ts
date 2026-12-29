@@ -279,6 +279,46 @@ export function messagesUrl(template: string, conversationUrn: string, nowMs = D
   return /deliveredAt:/.test(url) ? replaceVariable(url, "deliveredAt", String(nowMs + 60_000)) : url;
 }
 
+export interface MessengerQueries {
+  conversations: string;
+  messages: string;
+}
+
+const QUERY_NAMES: Record<keyof MessengerQueries, string[]> = {
+  conversations: ["find-conversations-by-category-v2", "find-conversations-by-category"],
+  messages: ["sync-messages"],
+};
+
+export function pickMessengerQueries(byName: Record<string, string>): MessengerQueries | null {
+  const pick = (names: string[]): string => names.map((n) => byName[n] ?? "").find(Boolean) ?? "";
+  const queries = { conversations: pick(QUERY_NAMES.conversations), messages: pick(QUERY_NAMES.messages) };
+  return queries.conversations && queries.messages ? queries : null;
+}
+
+const messengerUrl = (queryId: string, variables: string): string => `${VOYAGER}/voyagerMessagingGraphQL/graphql?queryId=${queryId}&variables=(${variables})`;
+
+export function categoryPageUrl(queries: MessengerQueries, ownerId: string, category: string, cursor: string): string {
+  const next = cursor ? `,nextCursor:${encodeUrn(cursor)}` : "";
+  return messengerUrl(queries.conversations, `query:(predicateUnions:List((conversationCategoryPredicate:(category:${category})))),count:20,mailboxUrn:${encodeUrn(`urn:li:fsd_profile:${ownerId}`)}${next}`);
+}
+
+export function threadPageUrl(queries: MessengerQueries, conversationUrn: string): string {
+  return messengerUrl(queries.messages, `conversationUrn:${encodeUrn(conversationUrn)}`);
+}
+
+export function graphqlFailed(json: unknown): boolean {
+  return !isObj(json) || (Array.isArray(json.errors) && json.errors.length > 0);
+}
+
+export function nextCursorOf(json: unknown): string {
+  const data = isObj(json) && isObj(json.data) ? json.data : {};
+  for (const node of Object.values(data)) {
+    const cursor = isObj(node) && isObj(node.metadata) ? str(node.metadata.nextCursor) : "";
+    if (cursor) return cursor;
+  }
+  return "";
+}
+
 export function profileLookupUrl(slug: string): string {
   return `${VOYAGER}/identity/dash/profiles?q=memberIdentity&memberIdentity=${encodeURIComponent(slug)}`;
 }

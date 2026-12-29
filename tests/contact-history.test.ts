@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { conversationIndex } from "../src/core/conversations";
-import { emptyDataset, mergeExport, mergeSync, sanitizeSyncPayload } from "../src/core/dataset";
+import { emptyDataset, mergeExport, mergeSync, needsHistory, sanitizeSyncPayload } from "../src/core/dataset";
 import { conversations } from "../src/core/inbox";
 import { analyze } from "../src/core/pipeline";
 import { sanitizeProfile } from "../src/core/profile";
@@ -145,5 +145,17 @@ describe("contacts without messages stay a first contact", () => {
     expect(bySlug.get("lina")!.mode).toBe("reconnect");
     expect(bySlug.get("omar")!.mode).toBe("cold");
     expect(conversationIndex(synced).of(bySlug.get("omar")!)).toHaveLength(0);
+  });
+});
+
+describe("full message history", () => {
+  it("is asked for until one full read finishes, at most once a day when automatic", () => {
+    const now = Date.parse("2026-12-29T12:00:00Z");
+    const { sync } = emptyDataset();
+    expect(needsHistory(sync, true, now)).toBe(true);
+    expect(needsHistory({ ...sync, historyTriedAt: "2026-12-29T11:00:00Z" }, true, now)).toBe(false);
+    expect(needsHistory({ ...sync, historyTriedAt: "2026-12-29T11:00:00Z" }, false, now)).toBe(true);
+    expect(needsHistory({ ...sync, historyTriedAt: "2026-12-28T11:00:00Z" }, true, now)).toBe(true);
+    expect(needsHistory({ ...sync, historyAt: "2026-12-01T00:00:00Z" }, false, now)).toBe(false);
   });
 });
