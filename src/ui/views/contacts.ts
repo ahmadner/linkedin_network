@@ -9,6 +9,7 @@ import { followUpDue, worthStarting } from "../../core/opportunities";
 import { MAX_BATCH, MESSAGE_SOURCES, messageFor, type MessageSource } from "../../core/outreach";
 import { newTracking } from "../../core/pipeline";
 import { sentDate } from "../../core/tracking";
+import { canMessage } from "../../core/sendQueue";
 import { contactMatches, searchTerms } from "../../core/search";
 import { hasTag, normalizeTags, tagCounts } from "../../core/tags";
 import { TEMPLATE_IDS, TEMPLATE_LABEL, TEMPLATES_WITH_JOB, TemplateBuilder, type TemplateId } from "../../core/templates";
@@ -367,7 +368,7 @@ function drawer(ctx: Ctx, c: Contact, rerender: () => void): HTMLElement {
         awaitingMe(c) ? badge("بستنى ردك", "bad") : null,
       ),
       h("div", { class: "row tight wrap" },
-        c.slug && primaryText.trim() ? h("button", { type: "button", class: "small", onclick: () => queueMessages(ctx, [{ contact: c, text: primaryText }]) }, icon("send"), c.mode === "nudge" ? "جهّز متابعة" : "جهّز رسالة") : null,
+        canMessage(c) && primaryText.trim() ? h("button", { type: "button", class: "small", onclick: () => queueMessages(ctx, [{ contact: c, text: primaryText }]) }, icon("send"), c.mode === "nudge" ? "جهّز متابعة" : "جهّز رسالة") : null,
         linkedinLinks(ctx, c),
       ),
       tabList("drawer", "تفاصيل الشخص", tabs.map(([id, label]) => ({ id, label })), view.tab, (id) => { view.tab = id as typeof view.tab; rerender(); }, { class: "drawer-tabs" }),
@@ -561,7 +562,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
     const source = select(MESSAGE_SOURCES, view.source, (v) => (view.source = v as MessageSource), { "aria-label": "نوع الرسالة" });
     const queue = (): void => {
       const { profile, ai } = ctx.store.state;
-      const ready = target.filter((c) => c.slug).slice(0, MAX_BATCH);
+      const ready = target.filter(canMessage).slice(0, MAX_BATCH);
       if (ready.length === 0) return ctx.toast("ما في حدا عنده رابط بروفايل بهالنتيجة", "error");
       queueMessages(ctx, ready.map((c) => ({ contact: c, text: messageFor(c, view.source, profile, ai.templates) })));
     };

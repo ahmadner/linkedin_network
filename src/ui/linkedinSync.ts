@@ -17,6 +17,7 @@ export const linkedinSync = {
   companies: false,
   job: null as JobStatus | null,
   autoPaused: "",
+  autoError: "",
 };
 
 export type ManualSyncOptions = Omit<SyncOptions, "quick">;
@@ -236,6 +237,10 @@ export function redetectSync(ctx: Ctx, rerender: () => void): void {
   void detectSync(ctx, rerender);
 }
 
+export async function recheckExtension(ctx: Ctx, rerender: () => void): Promise<void> {
+  if (await detectExtension()) redetectSync(ctx, rerender);
+}
+
 export function syncRunning(): boolean {
   return linkedinSync.job?.state === "running";
 }
@@ -259,13 +264,17 @@ export async function runSync(ctx: Ctx, rerender: () => void, options: ManualSyn
   };
   try {
     const job = await startSync(since, { ...options, quick: auto });
+    linkedinSync.autoError = "";
     if (job && auto) autoJobs.add(job.id);
     else if (job) autoJobs.delete(job.id);
     linkedinSync.job = job;
     poll(ctx, rerender);
     repaintWhenIdle(rerender);
   } catch (error) {
-    if (!auto) ctx.toast(errorText(error), "error");
+    if (auto) {
+      linkedinSync.autoError = errorText(error);
+      repaintWhenIdle(rerender);
+    } else ctx.toast(errorText(error), "error");
   } finally {
     starting = false;
   }

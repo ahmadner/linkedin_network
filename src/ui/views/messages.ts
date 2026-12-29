@@ -45,7 +45,7 @@ function syncCard(ctx: Ctx, rerender: () => void): HTMLElement {
       h("span", {},
         h("strong", {}, state === "ready" ? "الإضافة شغّالة" : state === "missing" ? "الإضافة مش موصولة" : "بفحص الإضافة…"),
         h("span", { class: "muted small" }, state === "missing" ? "ركّب الإضافة من صفحة البيانات عشان تسحب الرسائل الجديدة." : last),
-        state === "ready" ? h("span", { class: linkedinSync.autoPaused ? "error-text small" : "muted small" }, autoSyncStatus(ctx)) : null),
+        state === "ready" ? h("span", { class: linkedinSync.autoPaused || linkedinSync.autoError ? "error-text small" : "muted small" }, autoSyncStatus(ctx)) : null),
     ),
     h("div", { class: "row tight wrap" },
       state === "missing"
