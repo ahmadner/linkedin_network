@@ -2,11 +2,12 @@ import { generateMessages, generateTemplate, templateKey } from "../../ai/featur
 import { FUNCTION_LABELS, INDUSTRY_LABELS } from "../../core/classify";
 import { STAGE_LABEL, STAGES } from "../../core/conversation";
 import { conversationIndex } from "../../core/conversations";
-import { todayIso } from "../../core/dates";
+import { localDay, localTime, todayIso } from "../../core/dates";
 import { MAX_BATCH, MESSAGE_SOURCES, messageFor, type MessageSource } from "../../core/outreach";
 import { newTracking } from "../../core/pipeline";
+import { sentDate } from "../../core/tracking";
 import { contactMatches, searchTerms } from "../../core/search";
-import { hasTag, normalizeTags, tagCounts } from "../../core/tags";
+import { hasTag, normalizeTags, splitTags, tagCounts } from "../../core/tags";
 import { TEMPLATE_IDS, TEMPLATE_LABEL, TEMPLATES_WITH_JOB, TemplateBuilder, type TemplateId } from "../../core/templates";
 import type { CompanyRow, Contact, ConversationAnalysis, MessageSet, StoredMessage, Tracking } from "../../core/types";
 import { CONTACT_EXPORT_COLUMNS } from "../../io/excel";
@@ -19,6 +20,7 @@ import { queueMessages } from "./outreach";
 
 const PAGE_SIZE = 50;
 const THREAD_SIZE = 30;
+const OLDEST_SEND = "2003-05-05";
 
 type SortKey = "score" | "fullName" | "companyClean" | "seniorityRank" | "daysSinceContact";
 type FilterKey = "bucket" | "mode" | "status" | "fn" | "industry" | "tag" | "stage";
@@ -68,13 +70,15 @@ const view = {
   templateRules: false,
   jobTitle: "",
   jobLink: "",
+  bulkTag: "",
 };
 
-let order: string[] = [];
+let walk: string[] = [];
 let redraw: (() => void) | null = null;
 
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || !view.selected || !redraw || !document.querySelector(".drawer")) return;
+  if (e.key !== "Escape" || !view.selected || !redraw || !document.querySelector(".drawer") || document.querySelector("dialog[open]")) return;
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   view.selected = "";
   redraw();
 });
@@ -87,7 +91,6 @@ function inPreset(c: Contact): boolean {
 }
 
 function matches(c: Contact, analyses: Record<string, ConversationAnalysis>, terms: string[]): boolean {
-  if (!inPreset(c)) return false;
   if (view.company && !c.companyKeys.includes(view.company.key)) return false;
   if (view.bucket && c.bucket !== view.bucket) return false;
   if (view.mode && c.mode !== view.mode) return false;
@@ -106,13 +109,14 @@ function sorted(list: Contact[]): Contact[] {
     const x = a[key];
     const y = b[key];
     if (x === y) return a.idx - b.idx;
-    if (x === null) return 1;
-    if (y === null) return -1;
-    return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y))) * dir;
+    if (x === null || x === "") return 1;
+    if (y === null || y === "") return -1;
+    return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y))) * dir || a.idx - b.idx;
   });
 }
 
 function setSort(key: SortKey): void {
+  view.page = 0;
   if (view.sort === key) view.desc = !view.desc;
   else {
     view.sort = key;
@@ -120,16 +124,20 @@ function setSort(key: SortKey): void {
   }
 }
 
-function patchTracking(ctx: Ctx, c: Contact, patch: Partial<Tracking>, recompute = true): void {
+function patchTracking(ctx: Ctx, c: Contact, patch: Partial<Tracking>, options: { recompute?: boolean; emit?: boolean } = {}): void {
   ctx.store.update((s) => {
     const next = { ...newTracking(), ...s.tracking[c.id], ...patch };
     s.tracking[c.id] = next;
     c.tracking = next;
-  }, { recompute });
+  }, options);
+}
+
+function saveText(ctx: Ctx, c: Contact, patch: Pick<Partial<Tracking>, "nextStep" | "notes">): void {
+  patchTracking(ctx, c, patch, { recompute: false, emit: false });
 }
 
 function setStatus(ctx: Ctx, c: Contact, status: string): void {
-  patchTracking(ctx, c, { status, ...(status !== "Not started" && !c.tracking.dateSent ? { dateSent: todayIso() } : {}) });
+  patchTracking(ctx, c, { status, dateSent: sentDate(c.tracking, status, todayIso()) });
 }
 
 function statusSelect(ctx: Ctx, c: Contact): HTMLSelectElement {
@@ -139,15 +147,15 @@ function statusSelect(ctx: Ctx, c: Contact): HTMLSelectElement {
 function tagEditor(ctx: Ctx, c: Contact): HTMLElement {
   const input = h("input", { type: "text", list: "known-tags", placeholder: "وسم جديد ثم Enter", "aria-label": "وسم جديد" });
   const save = (tags: string[]): void => {
-    patchTracking(ctx, c, { tags: normalizeTags(tags) }, false);
+    patchTracking(ctx, c, { tags: normalizeTags(tags) }, { recompute: false });
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".tag-editor input")?.focus());
   };
   const add = (): void => {
-    const values = input.value.split(",").map((v) => v.trim()).filter(Boolean);
+    const values = splitTags(input.value);
     if (values.length > 0) save([...c.tracking.tags, ...values]);
   };
   input.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" && e.key !== ",") return;
+    if (e.key !== "Enter" && e.key !== "," && e.key !== "،") return;
     e.preventDefault();
     add();
   });
@@ -198,7 +206,7 @@ function templateSection(ctx: Ctx, c: Contact, rerender: () => void): HTMLElemen
 
 function threadList(messages: StoredMessage[], name: string): HTMLElement {
   return h("ol", { class: "thread" }, messages.map((m) => h("li", { class: m.outgoing ? "out" : "in" },
-    h("span", { class: "thread-meta" }, m.outgoing ? "أنا" : name.split(/\s+/)[0] ?? name, " · ", m.at.slice(0, 16).replace("T", " ")),
+    h("span", { class: "thread-meta" }, m.outgoing ? "أنا" : name.split(/\s+/)[0] ?? name, " · ", `${localDay(m.at)} ${localTime(m.at)}`.trim()),
     h("span", { class: "thread-text", dir: textDir(m.content) }, m.content || "—"),
   )));
 }
@@ -209,7 +217,7 @@ function facts(rows: Array<[string, string]>): HTMLElement {
 
 function overviewTab(ctx: Ctx, c: Contact, history: StoredMessage[]): HTMLElement[] {
   const last = history[history.length - 1];
-  const nextStep = textInput(c.tracking.nextStep, (v) => patchTracking(ctx, c, { nextStep: v }, false), { placeholder: "مثلًا: ابعتله السيرة الذاتية", "aria-label": "الخطوة الجاية" });
+  const nextStep = textInput(c.tracking.nextStep, (v) => saveText(ctx, c, { nextStep: v }), { placeholder: "مثلًا: ابعتله السيرة الذاتية", "aria-label": "الخطوة الجاية" });
   return [
     h("p", { class: "advice" }, c.outreachAdviceAr),
     section("المتابعة السريعة",
@@ -277,15 +285,17 @@ function messagesTab(ctx: Ctx, c: Contact, rerender: () => void): HTMLElement[] 
 
 function trackTab(ctx: Ctx, c: Contact): HTMLElement[] {
   const set = (patch: Partial<Tracking>): void => patchTracking(ctx, c, patch);
-  const date = h("input", { type: "date", value: c.tracking.dateSent, "aria-label": "تاريخ الإرسال" });
-  date.addEventListener("change", () => set({ dateSent: date.value }));
+  const date = h("input", { type: "date", value: c.tracking.dateSent, min: OLDEST_SEND, max: todayIso(), "aria-label": "تاريخ الإرسال" });
+  date.addEventListener("change", () => {
+    if (date.validity.valid) set({ dateSent: date.value });
+  });
   return [h("div", { class: "form-grid" },
     field("الحالة", statusSelect(ctx, c)),
     field("تاريخ الإرسال", h("div", { class: "row tight" }, date, h("button", { type: "button", class: "link", onclick: () => set({ dateSent: todayIso() }) }, "اليوم"))),
     field("ردّ؟", select(REPLIED, c.tracking.replied, (v) => set({ replied: v }))),
-    field("الخطوة الجاية", textInput(c.tracking.nextStep, (v) => set({ nextStep: v }))),
+    field("الخطوة الجاية", textInput(c.tracking.nextStep, (v) => saveText(ctx, c, { nextStep: v }))),
     h("div", { class: "wide" }, field("الوسوم", tagEditor(ctx, c))),
-    h("div", { class: "wide" }, field("ملاحظات", textArea(c.tracking.notes, (v) => patchTracking(ctx, c, { notes: v }, false), { rows: 4 }))),
+    h("div", { class: "wide" }, field("ملاحظات", textArea(c.tracking.notes, (v) => saveText(ctx, c, { notes: v }), { rows: 4 }))),
   )];
 }
 
@@ -295,9 +305,9 @@ function drawer(ctx: Ctx, c: Contact, rerender: () => void): HTMLElement {
     view.selected = "";
     rerender();
   };
-  const at = order.indexOf(c.id);
+  const at = walk.indexOf(c.id);
   const step = (delta: number): void => {
-    const next = order[at + delta];
+    const next = walk[at + delta];
     if (!next) return;
     view.selected = next;
     rerender();
@@ -326,7 +336,7 @@ function drawer(ctx: Ctx, c: Contact, rerender: () => void): HTMLElement {
           )),
         h("div", { class: "drawer-nav" },
           h("button", { type: "button", class: "icon-btn", disabled: at <= 0, "aria-label": "الشخص السابق", title: "السابق", onclick: () => step(-1) }, "›"),
-          h("button", { type: "button", class: "icon-btn", disabled: at < 0 || at >= order.length - 1, "aria-label": "الشخص التالي", title: "التالي", onclick: () => step(1) }, "‹"),
+          h("button", { type: "button", class: "icon-btn", disabled: at < 0 || at >= walk.length - 1, "aria-label": "الشخص التالي", title: "التالي", onclick: () => step(1) }, "‹"),
           h("button", { type: "button", class: "icon-btn", "aria-label": "إغلاق", title: "إغلاق (Esc)", onclick: close }, icon("close")),
         ),
       ),
@@ -352,10 +362,12 @@ function drawer(ctx: Ctx, c: Contact, rerender: () => void): HTMLElement {
 }
 
 export function closeContact(): void {
+  walk = [];
   view.selected = "";
 }
 
 export function openContact(ctx: Ctx, id: string): void {
+  walk = [];
   view.selected = id;
   view.tab = "overview";
   ctx.go("contacts");
@@ -380,6 +392,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
   const tags = tagCounts(all);
   const hasAnalyses = Object.keys(ctx.store.state.ai.analyses).length > 0;
   const host = h("div", { class: "table-host" });
+  const presetsHost = h("div", { class: "presets", role: "group", "aria-label": "عرض سريع" });
   const chipsHost = h("div", { class: "active-filters" });
   const bulkHost = h("div", { class: "bulk" });
 
@@ -393,11 +406,28 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
     stage: ["المحادثة", STAGE_LABEL],
   };
 
+  const drawPresets = (matching: Contact[]): void => {
+    const counts = new Map<Preset, number>();
+    const current = view.preset;
+    for (const [p] of PRESETS) {
+      view.preset = p;
+      counts.set(p, matching.filter(inPreset).length);
+    }
+    view.preset = current;
+    replace(presetsHost, PRESETS.map(([p, label]) =>
+      h("button", { type: "button", "data-key": p || "all", "aria-pressed": String(view.preset === p), class: p === "reply" && (counts.get(p) ?? 0) > 0 ? "hot" : "", onclick: () => { view.preset = p; view.page = 0; view.picked.clear(); rerender(); } },
+        label, h("span", { class: "preset-count" }, fmtNumber(counts.get(p) ?? 0)))));
+  };
+
   const draw = (): void => {
     const analyses = ctx.store.state.ai.analyses;
     const terms = searchTerms(view.q);
-    const list = sorted(all.filter((c) => matches(c, analyses, terms)));
-    order = list.map((c) => c.id);
+    const matching = all.filter((c) => matches(c, analyses, terms));
+    drawPresets(matching);
+    const list = sorted(matching.filter(inPreset));
+    const order = list.map((c) => c.id);
+    if (!view.selected) walk = [];
+    else if (walk.length === 0) walk = order;
     const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
     view.page = Math.min(view.page, pages - 1);
     const rows = list.slice(view.page * PAGE_SIZE, (view.page + 1) * PAGE_SIZE);
@@ -459,7 +489,6 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
         )),
         h("tbody", {}, rows.map((c) => {
           const pick = h("input", { type: "checkbox", checked: view.picked.has(c.id), "aria-label": `اختار ${c.fullName}` });
-          pick.addEventListener("click", (e) => e.stopPropagation());
           pick.addEventListener("change", () => {
             if (pick.checked) view.picked.add(c.id);
             else view.picked.delete(c.id);
@@ -467,7 +496,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
           });
           const role = c.positionPrimary || c.positionClean;
           const tr = h("tr", { class: c.id === view.selected ? "selected" : "", tabindex: 0, "aria-label": c.fullName },
-            h("td", { class: "pick" }, pick),
+            h("td", { class: "pick", onclick: (e: Event) => e.stopPropagation() }, pick),
             h("td", { class: "who" }, h("span", { class: "person" }, avatar(ctx, c),
               h("span", { class: "person-text" },
                 h("span", { class: "name" }, c.fullName, c.ai ? h("span", { class: "ai-dot", title: "في رسائل AI" }, " ✦") : null, awaitingMe(c) ? h("span", { class: "dot-hot", title: "بستنى ردك" }) : null),
@@ -508,11 +537,13 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
       if (ready.length === 0) return ctx.toast("ما في حدا عنده رابط بروفايل بهالنتيجة", "error");
       queueMessages(ctx, ready.map((c) => ({ contact: c, text: messageFor(c, view.source, profile, ai.templates) })));
     };
-    const tagInput = h("input", { type: "text", list: "known-tags", placeholder: "وسم", "aria-label": "وسم", class: "short" });
+    const tagInput = h("input", { type: "text", list: "known-tags", value: view.bulkTag, placeholder: "وسم", "aria-label": "وسم", class: "short" });
+    tagInput.addEventListener("input", () => (view.bulkTag = tagInput.value));
     const tag = async (): Promise<void> => {
-      const values = tagInput.value.split(",").map((v) => v.trim()).filter(Boolean);
+      const values = splitTags(view.bulkTag);
       if (values.length === 0 || target.length === 0) return;
       if (!(await confirmDialog({ title: `نضيف الوسم لـ ${fmtNumber(target.length)} شخص؟`, message: `الوسم: ${values.join("، ")}`, confirm: "أضف الوسم" }))) return;
+      view.bulkTag = "";
       ctx.store.update((s) => {
         for (const c of target) {
           const next = { ...newTracking(), ...s.tracking[c.id] };
@@ -549,31 +580,22 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
       rerender();
     }, { "aria-label": filterNames[key][0], class: view[key] ? "on" : "" });
 
-  const presetCounts = new Map<Preset, number>();
-  for (const [p] of PRESETS) {
-    const keep = view.preset;
-    view.preset = p;
-    presetCounts.set(p, all.filter(inPreset).length);
-    view.preset = keep;
-  }
-
   const extraActive = Boolean(view.fn || view.industry || view.tag || view.stage || view.mode);
   draw();
   const selected = view.selected ? all.find((c) => c.id === view.selected) : undefined;
   return h("div", { class: "view" },
-    h("div", { class: "presets", role: "group", "aria-label": "عرض سريع" }, PRESETS.map(([p, label]) =>
-      h("button", { type: "button", "aria-pressed": String(view.preset === p), class: p === "reply" && (presetCounts.get(p) ?? 0) > 0 ? "hot" : "", onclick: () => { view.preset = p; view.page = 0; view.picked.clear(); rerender(); } },
-        label, h("span", { class: "preset-count" }, fmtNumber(presetCounts.get(p) ?? 0))))),
+    presetsHost,
     h("div", { class: "filters card" },
       h("div", { class: "toolbar" },
         h("span", { class: "search-box" }, icon("search"), search),
         filter("bucket", "كل الأولويات", ["A", "B", "C", "D", "X"], { A: "A", B: "B", C: "C", D: "D", X: "X (مستبعد)" }),
         filter("status", "كل حالات المتابعة", [...STATUSES], STATUS_AR),
-        h("label", { class: "sort-pick" }, h("span", { class: "muted small" }, "الترتيب"),
-          select(SORTS, view.sort, (v) => { view.sort = v as SortKey; view.desc = v === "score" || v === "seniorityRank"; rerender(); }, { "aria-label": "الترتيب" })),
-        h("button", { type: "button", class: extraActive || view.more ? "secondary small on" : "secondary small", "aria-expanded": String(view.more || extraActive), onclick: () => { view.more = !view.more; rerender(); } }, icon("filter"), "فلاتر أكثر"),
+        h("span", { class: "sort-pick" }, h("span", { class: "muted small" }, "الترتيب"),
+          select(SORTS, view.sort, (v) => { setSort(v as SortKey); rerender(); }, { "aria-label": "الترتيب" }),
+          h("button", { type: "button", class: "secondary small", "data-key": "sort-dir", "aria-label": view.desc ? "الترتيب تنازلي، اقلبه" : "الترتيب تصاعدي، اقلبه", title: "اقلب الترتيب", onclick: () => { setSort(view.sort); rerender(); } }, view.desc ? "▼" : "▲")),
+        h("button", { type: "button", class: extraActive || view.more ? "secondary small on" : "secondary small", "aria-expanded": String(view.more), onclick: () => { view.more = !view.more; rerender(); } }, icon("filter"), "فلاتر أكثر"),
       ),
-      view.more || extraActive ? h("div", { class: "toolbar more" },
+      view.more ? h("div", { class: "toolbar more" },
         filter("mode", "كل أنواع التواصل", ["cold", "reconnect", "nudge"], MODE_AR),
         filter("fn", "كل التخصصات", FUNCTION_LABELS),
         filter("industry", "كل القطاعات", INDUSTRY_LABELS),

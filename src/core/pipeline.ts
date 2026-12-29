@@ -6,7 +6,7 @@ import { prepareTargeting, scoreContact } from "./scoring";
 import { manualDirections, type InboxOverride } from "./inbox";
 import { cleanCompany, cleanEmail, cleanPersonName, cleanPosition, cleanProfileUrl, countryFromSlug, currentCompany, greetingName, nameKey, personKey } from "./text";
 import type {
-  AiClassification, AiMessage, Analysis, CompanyRow, Contact, Dataset, HistoryEvent, LogEntry, Profile, RawConnection, Tracking,
+  AiClassification, AiMessage, Analysis, CompanyRow, Contact, Dataset, LogEntry, Profile, RawConnection, Tracking,
 } from "./types";
 
 export interface AnalysisInput {
@@ -134,18 +134,14 @@ export function analyze(input: AnalysisInput): Analysis {
   const counts = new Map<string, number>();
   for (const c of staged) for (const key of c.companyKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
 
-  const events: HistoryEvent[] = logEvents(input.log);
-  for (const c of staged) {
-    const t = input.tracking[c.id];
-    if (t) events.push(...trackingEvents(c.url.slug, c.name.full, t));
-  }
-  const index = new HistoryIndex(dataset, events);
+  const index = new HistoryIndex(dataset, logEvents(input.log));
   const manual = manualDirections(dataset.messages, input.inbox ?? {});
 
   const contacts: Contact[] = staged.map((c) => {
-    const { history: tracked, matchedBy } = index.lookup(c.url.slug, c.name.full);
+    const tracking = input.tracking[c.id];
+    const { history: found, matchedBy } = index.lookup(c.url.slug, c.name.full, tracking ? trackingEvents(tracking) : []);
     const direction = (c.url.slug ? manual.get(c.url.slug) : undefined) ?? manual.get(personKey(c.name.full));
-    const history = direction ? { ...tracked, lastDirection: direction } : tracked;
+    const history = direction ? { ...found, lastDirection: direction } : found;
     const { mode, advice, adviceAr } = outreachMode(history, today, messageData);
     const days = history.lastContact ? daysBetween(history.lastContact, today) : null;
     const before = contactedBefore(history);
@@ -155,7 +151,8 @@ export function analyze(input: AnalysisInput): Analysis {
       function: c.fn,
       allFunctions: c.allFunctions.slice(1),
       industry: c.industry,
-      companyKey: c.companyKey,
+      companies: c.companies,
+      companyKeys: c.companyKeys,
       companyClean: c.companyClean,
       emailValid: c.email.valid,
       connectedDate: c.connectedDate,
@@ -229,7 +226,7 @@ export function analyze(input: AnalysisInput): Analysis {
       score: score.score,
       bucket: score.bucket,
       scoreBreakdown: score.breakdown,
-      tracking: input.tracking[c.id] ?? newTracking(),
+      tracking: tracking ?? newTracking(),
       ai: ai && ai.mode === mode ? ai : null,
       aiClassified: c.aiClassified,
     };

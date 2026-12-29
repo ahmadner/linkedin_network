@@ -28,7 +28,8 @@ export interface ScoreInput {
   function: string;
   allFunctions: string[];
   industry: string;
-  companyKey: string;
+  companies: string[];
+  companyKeys: string[];
   companyClean: string;
   emailValid: boolean;
   connectedDate: string | null;
@@ -86,9 +87,8 @@ function fmt(value: number): string {
 }
 
 export function scoreContact(input: ScoreInput, t: PreparedTargeting, today: string): ScoreResult {
-  const ck = input.companyKey.toLowerCase();
-  const cc = input.companyClean.trim().toLowerCase();
-  if (ck && (t.excluded.has(ck) || t.excluded.has(cc))) return { score: 0, bucket: "X", breakdown: "excluded company" };
+  const employers = [...input.companyKeys, ...input.companies.map((name) => name.trim().toLowerCase())];
+  if (employers.some((name) => t.excluded.has(name))) return { score: 0, bucket: "X", breakdown: "excluded company" };
 
   const parts: string[] = [];
   let total = 0;
@@ -107,7 +107,7 @@ export function scoreContact(input: ScoreInput, t: PreparedTargeting, today: str
   if (input.seniorityRank > 0) {
     add((input.seniorityRank / 95) * weight(t, "decision_maker_max"), `seniority ${input.seniority}`);
   }
-  if (ck && (t.companies.has(ck) || t.companies.has(cc))) add(weight(t, "target_company"), "target company");
+  if (employers.some((name) => t.companies.has(name))) add(weight(t, "target_company"), "target company");
   if (t.industries.has(input.industry.toLowerCase())) add(weight(t, "target_industry"), "target industry");
 
   if (inTargetFunction) add(weight(t, "target_function"), "target function");

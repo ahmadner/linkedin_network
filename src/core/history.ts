@@ -1,5 +1,5 @@
-import { contactSlugs, conversationIndex, PersonIndex, type ConversationIndex } from "./conversations";
-import { daysBetween } from "./dates";
+import { contactSlugs, conversationIndex, PersonIndex, type ConversationIndex, type MatchedBy } from "./conversations";
+import { daysBetween, localDay } from "./dates";
 import { slugOf } from "./text";
 import type { Contact, ContactHistory, Dataset, HistoryEvent, LogEntry, OutreachMode, StoredInvitation, StoredMessage, Tracking } from "./types";
 
@@ -34,14 +34,16 @@ function noteDates(h: ContactHistory, at: string | null, outgoing: boolean): voi
   }
 }
 
-type AppliedEvent = Omit<HistoryEvent, "slug" | "name">;
+export type AppliedEvent = Omit<HistoryEvent, "slug" | "name">;
 
-function apply(h: ContactHistory, e: AppliedEvent): void {
+function apply(h: ContactHistory, e: AppliedEvent, counted = true): void {
   if (e.kind === "invitation") {
     if (e.outgoing) h.invitationSent = true;
     else h.invitationReceived = true;
-  } else if (e.outgoing) h.sentByMe += 1;
-  else h.received += 1;
+  } else if (counted) {
+    if (e.outgoing) h.sentByMe += 1;
+    else h.received += 1;
+  }
   noteDates(h, e.at, e.outgoing);
   pushUnique(h.channels, e.channel);
   pushUnique(h.sources, e.source);
@@ -54,10 +56,10 @@ export function awaitingMe(c: Pick<Contact, "history" | "tracking">): boolean {
 export const SENT_STATUSES = new Set(["Note sent", "Message sent", "Follow-up sent", "Replied", "Meeting booked", "Referred"]);
 export const REPLIED_STATUSES = new Set(["Replied", "Meeting booked", "Referred"]);
 
-export function trackingEvents(slug: string, name: string, t: Tracking): HistoryEvent[] {
-  const events: HistoryEvent[] = [];
+export function trackingEvents(t: Tracking): AppliedEvent[] {
+  const events: AppliedEvent[] = [];
   const at = /^\d{4}-\d{2}-\d{2}$/.test(t.dateSent) ? t.dateSent : null;
-  const base = { slug, name, source: "tool tracking", channel: "Tracked in tool" };
+  const base = { source: "tool tracking", channel: "Tracked in tool" };
   if (SENT_STATUSES.has(t.status)) events.push({ ...base, at, outgoing: true, kind: "log" });
   if (t.replied === "Yes" || REPLIED_STATUSES.has(t.status)) {
     events.push({ ...base, at: null, outgoing: false, kind: "log" });
@@ -93,17 +95,19 @@ export class HistoryIndex {
     for (const e of events) this.events.add(e, e);
   }
 
-  lookup(slug: string, fullName: string): { history: ContactHistory; matchedBy: string } {
+  lookup(slug: string, fullName: string, tracked: AppliedEvent[] = []): { history: ContactHistory; matchedBy: string } {
     const who = { slug, fullName };
     const invitations = this.invitations.find(who);
     const messages = this.conversations.find(who);
     const events = this.events.find(who);
     const history = emptyHistory();
     for (const i of invitations.items) apply(history, invitationEvent(i));
-    for (const m of messages.items) apply(history, messageEvent(m));
     for (const e of events.items) apply(history, e);
+    for (const e of tracked) apply(history, e, !messages.items.some((m) => m.outgoing === e.outgoing));
+    for (const m of messages.items) apply(history, messageEvent(m));
     if (history.sentByMe === 0 && invitations.items.some((i) => i.outgoing && i.note.trim())) history.sentByMe = 1;
-    const matches = [invitations.matchedBy, messages.matchedBy, events.matchedBy];
+    const matches: MatchedBy[] = [invitations.matchedBy, messages.matchedBy, events.matchedBy];
+    if (tracked.length > 0) matches.push(slug ? "profile URL" : "name match");
     return { history, matchedBy: matches.includes("profile URL") ? "profile URL" : matches.includes("name match") ? "name match" : "" };
   }
 }
@@ -114,7 +118,7 @@ export function hasMessageData(dataset: Dataset): boolean {
 
 function messageEvent(m: StoredMessage): AppliedEvent {
   return {
-    at: m.at.slice(0, 10) || null,
+    at: localDay(m.at) || null,
     outgoing: m.outgoing,
     kind: "message",
     source: m.origin === "linkedin" ? "LinkedIn sync" : "messages.csv",

@@ -56,9 +56,27 @@ export function parseDate(value: string, dayFirst = true): string | null {
   return null;
 }
 
+function dayOf(d: Date): string {
+  return iso(d.getFullYear(), d.getMonth() + 1, d.getDate()) ?? d.toISOString().slice(0, 10);
+}
+
 export function todayIso(): string {
-  const now = new Date();
-  return iso(now.getFullYear(), now.getMonth() + 1, now.getDate()) ?? now.toISOString().slice(0, 10);
+  return dayOf(new Date());
+}
+
+function moment(at: string): Date | null {
+  const d = at.includes("T") ? new Date(at) : null;
+  return d && Number.isFinite(d.getTime()) ? d : null;
+}
+
+export function localDay(at: string): string {
+  const d = moment(at);
+  return d ? dayOf(d) : at.slice(0, 10);
+}
+
+export function localTime(at: string): string {
+  const d = moment(at);
+  return d ? `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` : "";
 }
 
 export function daysBetween(from: string, to: string): number {
