@@ -5,7 +5,7 @@ import type { CollectedConnection } from "../extension/src/protocol";
 import { emptyDataset, knownCompanies, mergeSync, needsCompanies, sanitizeSyncPayload } from "../src/core/dataset";
 import { analyze } from "../src/core/pipeline";
 import { defaultProfile } from "../src/core/profile";
-import { contactMatches, matchesTerms, searchKey, searchTerms } from "../src/core/search";
+import { contactMatches, searchMatcher, searchTerms } from "../src/core/search";
 import { currentCompany } from "../src/core/text";
 import type { Dataset } from "../src/core/types";
 import { emptyState, exportStateZip, readStateZip } from "../src/io/state";
@@ -38,9 +38,11 @@ function sync(dataset: Dataset, people: Person[]): Dataset {
   }));
 }
 
-function contacts(dataset: Dataset) {
-  return analyze({ dataset, profile: defaultProfile(), overrides: {}, tracking: {}, log: [], aiMessages: {}, aiClassifications: {}, today: "2026-12-29" }).contacts;
+function analyzed(dataset: Dataset) {
+  return analyze({ dataset, profile: defaultProfile(), overrides: {}, tracking: {}, log: [], aiMessages: {}, aiClassifications: {}, today: "2026-12-29" });
 }
+
+const contacts = (dataset: Dataset) => analyzed(dataset).contacts;
 
 const search = (dataset: Dataset, query: string): string[] => contacts(dataset).filter((c) => contactMatches(c, searchTerms(query))).map((c) => c.slug).sort();
 
@@ -99,7 +101,7 @@ describe("companies in the saved data", () => {
 
   it("prefer the listed job over a wrong guess from the headline", () => {
     expect(currentCompany("مجال الجرافيك", [MOSTAQL]).clean).toBe(MOSTAQL);
-    expect(currentCompany("Optimiza", ["Acme", "Optimiza Solutions"]).names).toEqual(["Optimiza Solutions", "Acme", "Optimiza"]);
+    expect(currentCompany("Optimiza", ["Acme", "Optimiza Solutions"]).names).toEqual(["Optimiza Solutions", "Acme"]);
     expect(currentCompany("Optimiza")).toMatchObject({ clean: "Optimiza", names: ["Optimiza"] });
     expect(currentCompany("", ["Freelance"]).kind).toBe("freelance");
   });
@@ -127,6 +129,32 @@ describe("contact search", () => {
   });
 
   it("ignores Arabic spelling variants", () => {
-    expect(matchesTerms(searchKey("شركة الأُردن للبرمجـة"), searchTerms("شركه الاردن للبرمجة"))).toBe(true);
+    expect(searchMatcher("شركه الاردن للبرمجة")("شركة الأُردن للبرمجـة")).toBe(true);
+  });
+
+  it("ignores punctuation in the query", () => {
+    expect(searchMatcher("an-najah")("An Najah National University")).toBe(true);
+    expect(searchMatcher("mostaql.com")(MOSTAQL)).toBe(true);
+  });
+});
+
+describe("companies page", () => {
+  const { contacts: people, companies } = analyzed(sync(emptyDataset(), [
+    { slug: "main", headline: "مصمم جرافيك", companies: [MOSTAQL] },
+    { slug: "second", headline: "Developer at Acme", companies: ["Acme", MOSTAQL, "Jawwal Telecom"] },
+    { slug: "guess", headline: "مصمم في مجال الجرافيك", companies: [MOSTAQL] },
+    { slug: "plain", headline: "Dev at Acme Inc." },
+  ]));
+
+  it("lists every current company with everyone who works there", () => {
+    expect(Object.fromEntries(companies.map((r) => [r.name, r.count]))).toEqual({ [MOSTAQL]: 3, Acme: 2, "Jawwal Telecom": 1 });
+  });
+
+  it("counts the same people that the contacts page shows for a company", () => {
+    for (const r of companies) expect(people.filter((c) => c.companyKeys.includes(r.key))).toHaveLength(r.count);
+  });
+
+  it("gives a second job its own industry, not the main one", () => {
+    expect(companies.find((r) => r.name === "Jawwal Telecom")!.industry).toBe("Telecom");
   });
 });

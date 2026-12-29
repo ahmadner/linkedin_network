@@ -115,6 +115,8 @@ export function analyze(input: AnalysisInput): Analysis {
       companyClean,
       companyRaw: co.raw,
       companies: co.names,
+      companyKeys: co.keys,
+      headlineCompany: record.company,
       companyKey: co.kind === "company" ? co.key : "",
       seniority: seniority.value,
       rank,
@@ -130,7 +132,7 @@ export function analyze(input: AnalysisInput): Analysis {
   });
 
   const counts = new Map<string, number>();
-  for (const c of staged) if (c.companyKey) counts.set(c.companyKey, (counts.get(c.companyKey) ?? 0) + 1);
+  for (const c of staged) for (const key of c.companyKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
 
   const events: HistoryEvent[] = logEvents(input.log);
   for (const c of staged) {
@@ -196,6 +198,8 @@ export function analyze(input: AnalysisInput): Analysis {
       companyClean: c.companyClean,
       companyRaw: c.companyRaw,
       companies: c.companies,
+      companyKeys: c.companyKeys,
+      headlineCompany: c.headlineCompany,
       companyKey: c.companyKey,
       industry: c.industry,
       positionClean: c.pos.clean,
@@ -237,7 +241,7 @@ export function analyze(input: AnalysisInput): Analysis {
   const meta = dataset.importMeta;
   return {
     contacts,
-    companies: aggregateCompanies(contacts),
+    companies: aggregateCompanies(contacts, (name, key) => classifyIndustry(name, key, "", overrides).label),
     profileGaps: profileGaps(profile),
     quality: {
       sources: [meta.exportLabel, dataset.sync.lastSyncAt ? `LinkedIn sync ${dataset.sync.lastSyncAt}` : ""].filter(Boolean),
@@ -264,23 +268,26 @@ function mostCommon(values: string[]): string {
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
 }
 
-export function aggregateCompanies(contacts: Contact[]): CompanyRow[] {
+export function aggregateCompanies(contacts: Contact[], industryOf: (name: string, key: string) => string): CompanyRow[] {
   const groups = new Map<string, Contact[]>();
   for (const c of contacts) {
-    if (!c.companyKey) continue;
-    const list = groups.get(c.companyKey);
-    if (list) list.push(c);
-    else groups.set(c.companyKey, [c]);
+    for (const key of c.companyKeys) {
+      const list = groups.get(key);
+      if (list) list.push(c);
+      else groups.set(key, [c]);
+    }
   }
   const rows: CompanyRow[] = [];
   for (const [key, members] of groups) {
     const top = [...members].sort((a, b) => b.seniorityRank - a.seniorityRank || b.score - a.score)[0]!;
     const fnCounts = new Map<string, number>();
     for (const m of members) fnCounts.set(m.function, (fnCounts.get(m.function) ?? 0) + 1);
+    const name = mostCommon(members.map((m) => m.companies[m.companyKeys.indexOf(key)]!));
+    const mainly = members.filter((m) => m.companyKey === key);
     rows.push({
       key,
-      name: mostCommon(members.map((m) => m.companyClean)),
-      industry: mostCommon(members.map((m) => m.industry)),
+      name,
+      industry: mainly.length > 0 ? mostCommon(mainly.map((m) => m.industry)) : industryOf(name, key),
       count: members.length,
       bestScore: Math.max(...members.map((m) => m.score)),
       avgScore: Math.round((members.reduce((s, m) => s + m.score, 0) / members.length) * 10) / 10,

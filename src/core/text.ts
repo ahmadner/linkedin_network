@@ -148,6 +148,7 @@ export function cleanCompany(company: string): CleanCompany {
 export interface CurrentCompany extends CleanCompany {
   raw: string;
   names: string[];
+  keys: string[];
 }
 
 export function currentCompany(headline: string, listed: string[] = []): CurrentCompany {
@@ -156,8 +157,9 @@ export function currentCompany(headline: string, listed: string[] = []): Current
   const employers = jobs.filter((j) => j.kind === "company");
   const same = own.kind === "company" ? employers.find((j) => j.key.includes(own.key) || own.key.includes(j.key)) : undefined;
   const main = same ?? employers[0] ?? (own.kind === "none" ? jobs.find((j) => j.kind === "freelance") : undefined) ?? own;
-  const names = [main, ...employers, own].filter((j) => j.kind === "company").map((j) => j.clean);
-  return { ...main, names: [...new Set(names)] };
+  const byKey = new Map<string, string>();
+  for (const job of employers.length > 0 ? [main, ...employers] : [main]) if (job.kind === "company" && !byKey.has(job.key)) byKey.set(job.key, job.clean);
+  return { ...main, names: [...byKey.values()], keys: [...byKey.keys()] };
 }
 
 export function cleanEmail(email: string): { email: string; valid: boolean } {

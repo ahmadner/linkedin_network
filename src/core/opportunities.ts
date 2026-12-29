@@ -171,7 +171,7 @@ export function networkGaps(contacts: Contact[], profile: Profile, today = new D
     else map.set(key, [c]);
   };
   for (const c of contacts) {
-    add(byCompany, c.companyKey, c);
+    for (const key of c.companyKeys) add(byCompany, key, c);
     add(byIndustry, c.industry, c);
     add(byFunction, c.function, c);
   }

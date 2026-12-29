@@ -82,7 +82,7 @@ describe("company plays", () => {
 
 function fake(id: string, patch: Partial<Omit<Contact, "history">> & { history?: Partial<ContactHistory> } = {}): Contact {
   return {
-    id, idx: 0, fullName: id, greetingName: id, slug: id, profileUrl: "", companyClean: "Acme Software", companyKey: "", industry: "Software & IT Services",
+    id, idx: 0, fullName: id, greetingName: id, slug: id, profileUrl: "", companyClean: "Acme Software", companyKey: "", companyKeys: [], industry: "Software & IT Services",
     positionPrimary: "", positionClean: "", function: "Engineering & Software", bucket: "B", score: 50, isRecruiter: false, isDecisionMaker: false,
     daysSinceContact: null, connectedDate: null, contactedBefore: false, mode: "cold", archetypeLabel: "",
     ...patch,

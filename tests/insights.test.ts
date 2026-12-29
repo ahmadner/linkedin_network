@@ -20,6 +20,7 @@ function person(id: string, patch: { bucket?: Bucket; days?: number | null; recr
   return {
     id,
     fullName: id,
+    companyKeys: [],
     bucket: patch.bucket ?? "C",
     score: 0,
     isRecruiter: patch.recruiter ?? false,
