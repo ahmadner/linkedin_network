@@ -34,8 +34,7 @@ function settle<T>(response: unknown, resolve: (value: T) => void, reject: (erro
 function viaRuntime<T>(rt: PageRuntime, request: Request): Promise<T> {
   return new Promise((resolve, reject) => {
     rt.sendMessage(EXTENSION_ID, request, (response) => {
-      const error = rt.lastError;
-      if (error) reject(new Error(error.message ?? "The extension did not answer."));
+      if (rt.lastError) reject(new Error("The extension did not answer."));
       else settle(response, resolve, reject);
     });
   });
