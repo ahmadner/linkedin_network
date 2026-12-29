@@ -385,6 +385,7 @@ export function renderHome(ctx: Ctx): HTMLElement {
     today: todayIso(),
     analyses: state.ai.analyses,
     inbox: state.inbox,
+    opportunities: state.opportunities,
   });
   const index = conversationIndex(state.dataset);
   const lastFrom = (c: Contact): string => {

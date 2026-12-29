@@ -1,4 +1,6 @@
+import { FUNCTION_LABELS, INDUSTRY_LABELS } from "./classify";
 import { DEFAULT_BUCKETS, DEFAULT_WEIGHTS } from "./scoring";
+import { companyKey } from "./text";
 import type { Goal, Profile } from "./types";
 
 const GOALS: Goal[] = ["job_search", "sales", "partnership", "networking"];
@@ -74,6 +76,37 @@ export function asStringList(value: unknown, maxItems = 500): string[] {
   return value.map((v) => asString(v, 300).trim()).filter(Boolean).slice(0, maxItems);
 }
 
+export function uniqueCompanies(names: string[]): string[] {
+  const seen = new Set<string>();
+  return names.map((name) => name.trim()).filter((name) => {
+    const key = companyKey(name) || name.toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export function overrideKey(company: string): string {
+  return companyKey(company) || company.trim().toLowerCase();
+}
+
+function knownLabels(values: string[], labels: string[]): string[] {
+  const known = new Map(labels.map((label) => [label.toLowerCase(), label]));
+  return [...new Set(values.map((value) => known.get(value.toLowerCase()) ?? value))];
+}
+
+type Buckets = Profile["targeting"]["buckets"];
+
+export function clampBucket(buckets: Buckets, key: keyof Buckets, value: number): number {
+  const min = { A: buckets.B + 1, B: buckets.C + 1, C: 0 }[key];
+  const max = { A: 100, B: buckets.A - 1, C: buckets.B - 1 }[key];
+  return Math.min(max, Math.max(min, value));
+}
+
+function validBuckets({ A, B, C }: Buckets): boolean {
+  return A <= 100 && A > B && B > C && C >= 0;
+}
+
 export function sanitizeProfile(input: unknown): Profile {
   const base = defaultProfile();
   const root = asRecord(input);
@@ -94,6 +127,10 @@ export function sanitizeProfile(input: unknown): Profile {
   for (const key of ["target_functions", "target_industries", "target_companies", "excluded_companies"] as const) {
     if (key in targeting) base.targeting[key] = asStringList(targeting[key]);
   }
+  base.targeting.target_functions = knownLabels(base.targeting.target_functions, FUNCTION_LABELS);
+  base.targeting.target_industries = knownLabels(base.targeting.target_industries, INDUSTRY_LABELS);
+  base.targeting.target_companies = uniqueCompanies(base.targeting.target_companies);
+  base.targeting.excluded_companies = uniqueCompanies(base.targeting.excluded_companies);
   const weights = asRecord(targeting.weights);
   for (const key of Object.keys(DEFAULT_WEIGHTS)) {
     if (key in weights) base.targeting.weights[key] = asNumber(weights[key], DEFAULT_WEIGHTS[key] ?? 0);
@@ -102,6 +139,7 @@ export function sanitizeProfile(input: unknown): Profile {
   for (const key of ["A", "B", "C"] as const) {
     if (key in buckets) base.targeting.buckets[key] = asNumber(buckets[key], DEFAULT_BUCKETS[key]);
   }
+  if (!validBuckets(base.targeting.buckets)) base.targeting.buckets = { ...DEFAULT_BUCKETS };
 
   base.messaging.signature_ar = asString(messaging.signature_ar, 300);
   base.messaging.signature_en = asString(messaging.signature_en, 300);
@@ -113,7 +151,7 @@ export function sanitizeProfile(input: unknown): Profile {
 export function sanitizeOverrides(input: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(asRecord(input))) {
-    const k = key.trim().toLowerCase();
+    const k = overrideKey(key);
     const v = asString(value, 100).trim();
     if (k && v) out[k] = v;
   }

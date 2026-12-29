@@ -2,8 +2,8 @@ import { FUNCTION_LABELS, INDUSTRY_LABELS, SENIORITY_LABELS } from "../core/clas
 import { clip } from "../core/messages";
 import { asRecord, asString, asStringList } from "../core/profile";
 import { TEMPLATE_PURPOSE, type TemplateExtra, type TemplateId } from "../core/templates";
-import type { CompanyPlay, Dormant, Gap, Signal } from "../core/opportunities";
-import { PLAY_PURPOSE, type PlayBrief } from "../core/plays";
+import { isTwoWay, type CompanyPlay, type Dormant, type Gap, type Signal } from "../core/opportunities";
+import { playPurpose, roleAt, type PlayBrief } from "../core/plays";
 import { ANALYZED_MESSAGES, STAGES, TONES } from "../core/conversation";
 import type { AiClassification, AiMessage, AiSuggestions, AiTemplate, CompanyRow, Contact, ConversationAnalysis, ConversationStage, ConversationTone, MessageSet, Profile, StoredMessage } from "../core/types";
 import { chatJson, type AiConfig } from "./openai";
@@ -209,11 +209,11 @@ export async function generatePlayMessage(brief: PlayBrief, profile: Profile, hi
   const limit = profile.messaging.message_char_limit;
   const person = brief.person;
   const input = {
-    purpose: PLAY_PURPOSE[brief.kind],
+    purpose: playPurpose(brief.kind, profile.targeting.goal),
     me: myFacts(profile),
-    recipient: { first_name: person.greetingName, role: roleOf(person), company: person.companyClean || brief.company, seniority: person.seniority },
-    target_colleague: brief.target ? { name: brief.target.fullName, role: roleOf(brief.target) } : null,
-    history: { spoke_before: person.contactedBefore, days_since_last_contact: person.daysSinceContact, recent_conversation: conversationExcerpt(history) },
+    recipient: { first_name: person.greetingName, role: roleAt(person, brief.company), company: brief.company || person.companyClean, seniority: person.seniority },
+    target_colleague: brief.target ? { name: brief.target.fullName, role: roleAt(brief.target, brief.company) } : null,
+    history: { spoke_before: isTwoWay(person), days_since_last_contact: person.daysSinceContact, recent_conversation: conversationExcerpt(history) },
     limits: { message_chars: limit },
   };
   const { data, model } = await chatJson(cfg, PLAY_SYSTEM, JSON.stringify(input));
@@ -227,8 +227,8 @@ export async function generatePlayMessage(brief: PlayBrief, profile: Profile, hi
 const SUGGEST_SYSTEM = [
   OTHERS_TEXT_RULE,
   "You are a career networking coach. The input describes the user, their goals, their LinkedIn network, its gaps, and concrete moves already found in the network: company plays (intro = ask a warm contact to introduce the user to a hiring person; direct = message a recruiter or manager; expand = ask the only contact who handles hiring), dormant valuable contacts and live opportunity conversations.",
-  "Write a plan for this week: 5 actions, ordered by expected impact on getting the user hired. Each action names the exact person and company from the input when one exists, says what to do, and why in a short clause. Prefer live opportunities first, then intro plays at target companies, then direct plays, then closing the biggest gap.",
-  "Also suggest real, well-known employers outside the network that fit the user's target roles, industries and location (or hire remotely in their region). Never invent companies; if unsure, suggest fewer. And suggest the types of people (job titles) to connect with.",
+  "Write a plan for this week: 5 actions, ordered by expected impact on the goal in goals.goal (job_search = getting hired, sales = finding customers, partnership = finding partners, networking = growing a useful network). Each action names the exact person and company from the input when one exists, says what to do, and why in a short clause. Prefer live opportunities first, then intro plays at target companies, then direct plays, then closing the biggest gap.",
+  "Also suggest real, well-known employers outside the network that fit the user's target roles, industries and location (or hire remotely in their region). Never suggest a company listed in goals.excluded_companies. Never invent companies; if unsure, suggest fewer. And suggest the types of people (job titles) to connect with.",
   "Write every action and every 'why' in natural Levantine (Jordanian) Arabic. Keep person names, company names and job titles as given.",
   "Return a JSON object: {\"actions\": [string], \"companies\": [{\"name\": string, \"why\": string, \"roles\": [string]}], \"people\": [{\"title\": string, \"why\": string}]} with exactly 5 actions, at most 10 companies and 6 people types.",
 ].join(" ");
@@ -246,7 +246,7 @@ export async function suggestNetworkMoves(profile: Profile, contacts: Contact[],
   const who = (c: Contact | null): Record<string, string> | null => (c ? { name: c.fullName, role: roleOf(c) } : null);
   const input = {
     me: { ...myFacts(profile), location: profile.me.location },
-    goals: { target_industries: profile.targeting.target_industries, target_functions: profile.targeting.target_functions, target_companies: profile.targeting.target_companies },
+    goals: { goal: profile.targeting.goal, excluded_companies: profile.targeting.excluded_companies, target_industries: profile.targeting.target_industries, target_functions: profile.targeting.target_functions, target_companies: profile.targeting.target_companies },
     network: {
       size: contacts.length,
       industries: [...industries].sort((a, b) => b[1] - a[1]).slice(0, 12),
