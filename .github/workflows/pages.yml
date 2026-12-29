@@ -41,7 +41,9 @@ jobs:
         env:
           TOOL_URL: ${{ env.SITE_URL }}
           FIREFOX_BUILD: ${{ env.SIGN_FIREFOX == 'true' && steps.changes.outputs.extension == 'true' && github.run_number || '' }}
-      - name: Sign the Firefox add-on with Mozilla
+      - id: sign
+        name: Sign the Firefox add-on with Mozilla
+        continue-on-error: true
         if: env.SIGN_FIREFOX == 'true' && steps.changes.outputs.extension == 'true'
         env:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
@@ -50,6 +52,9 @@ jobs:
           npx --yes web-ext@8.3.0 sign --source-dir dist-extension/production-firefox --artifacts-dir signed --channel unlisted --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET" --approval-timeout 900000
           cp signed/*.xpi dist/linkedin-network-extension.xpi
           node scripts/extension-info.mjs dist/extension.json signed
+      - name: Warn when the Firefox add-on was not signed
+        if: steps.sign.outcome == 'failure'
+        run: echo "::warning title=Firefox add-on not signed::Mozilla refused to sign the add-on, so the site offers the unsigned file. See the signing step log."
       - name: Keep the signed Firefox add-on from the live site
         if: env.SIGN_FIREFOX == 'true' && steps.changes.outputs.extension == 'false'
         run: |
