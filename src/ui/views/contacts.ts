@@ -14,7 +14,7 @@ import { ago, avatar, awaitingMe, badge, exportLinks, linkedinLinks, MODE_AR, no
 import { afterPress } from "../afterPress";
 import { analysisSection, messageBlock, textDir } from "../analysis";
 import { confirmDialog } from "../confirm";
-import { field, fmtNumber, h, replace, select, tabList, tabPanel, textArea, textInput } from "../dom";
+import { field, fmtNumber, h, keepTabInside, liveCount, replace, select, tabList, tabPanel, textArea, textInput } from "../dom";
 import { icon } from "../icons";
 import { queueMessages } from "./outreach";
 
@@ -330,7 +330,7 @@ function drawer(ctx: Ctx, c: Contact, rerender: () => void): HTMLElement {
   const primaryText = c.mode === "nudge" ? set.followup_ar : set.message_ar;
 
   const panelBody = tabPanel("drawer", view.tab, "drawer-body", body);
-  const panel = h("aside", { class: "drawer", role: "dialog", "aria-modal": "false", "aria-labelledby": "drawer-title", tabindex: -1 },
+  const panel = h("div", { class: "drawer", role: "dialog", "aria-modal": "true", "aria-labelledby": "drawer-title", tabindex: -1 },
     h("header", { class: "drawer-head" },
       h("div", { class: "drawer-top" },
         h("div", { class: "person" }, avatar(ctx, c, "large"),
@@ -359,6 +359,7 @@ function drawer(ctx: Ctx, c: Contact, rerender: () => void): HTMLElement {
     ),
     panelBody,
   );
+  keepTabInside(panel);
   const key = `${c.id}|${view.tab}`;
   if (view.drawerKey.startsWith(`${c.id}|`)) panel.style.animation = "none";
   if (view.drawerKey !== key) view.drawerTop = 0;
@@ -402,6 +403,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
   const host = h("div", { class: "table-host" });
   const chipsHost = h("div", { class: "active-filters" });
   const bulkHost = h("div", { class: "bulk" });
+  const count = liveCount();
 
   const filterNames: Record<FilterKey, [string, Record<string, string>?]> = {
     bucket: ["الأولوية"],
@@ -439,6 +441,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
 
     const target = view.picked.size > 0 ? list.filter((c) => view.picked.has(c.id)) : list;
     replace(bulkHost, bulkBar(target, list.length));
+    count.textContent = `${fmtNumber(list.length)} شخص`;
 
     if (list.length === 0) {
       replace(host, h("div", { class: "card empty" }, h("h2", {}, "ما في حدا بهالفلاتر"), h("p", { class: "muted" }, "جرّب تمسح البحث أو بعض الفلاتر.")));
@@ -605,6 +608,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
       chipsHost,
     ),
     bulkHost,
+    count,
     host,
     selected ? drawer(ctx, selected, rerender) : null,
     h("datalist", { id: "known-tags" }, tags.map(([t]) => h("option", { value: t }))),

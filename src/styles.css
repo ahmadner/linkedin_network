@@ -641,6 +641,8 @@ details[open] > summary { margin-block-end: var(--space-3); }
   .people td[data-label="الأولوية"] { margin-inline-start: var(--space-9); }
   .people td[data-label]::before { content: attr(data-label); color: var(--muted); }
   .people .person-text .sub { max-inline-size: 70vw; white-space: normal; }
+  .companies td.who { flex-basis: 100%; }
+  .companies td.entry { flex: 1 1 100%; min-inline-size: 0; }
   .bulk { align-items: stretch; }
   .status-bar { grid-template-columns: 1fr; }
   .import-row { grid-template-columns: minmax(0, 1fr); }
@@ -1018,4 +1020,12 @@ button.route-stop:hover:not(:disabled) { background: var(--surface); border-colo
   .route-link { flex: none; inline-size: 2px; min-inline-size: 0; block-size: 1.6rem; margin-inline-start: 1.6rem; place-items: center start; }
   .route-link.cold { background: repeating-linear-gradient(to bottom, var(--border-strong) 0 5px, transparent 5px 9px); }
   .route-label { position: static; margin-inline-start: var(--space-4); }
+}
+
+.person-text [dir="auto"], .task-text [dir="auto"] { text-align: match-parent; }
+@media (pointer: coarse) {
+  #app :is(input:not([type="checkbox"]), select, textarea) { font-size: 16px; }
+  #app input[type="checkbox"] { inline-size: 1.5rem; block-size: 1.5rem; }
+  .about a, .check, .sort, button.link, .chip-x, summary, a.small { min-block-size: 24px; }
+  button.link, .chip-x { min-inline-size: 24px; }
 }

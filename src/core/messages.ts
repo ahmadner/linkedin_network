@@ -1,3 +1,4 @@
+import { memoize } from "./memo";
 import { SENIORITY_RANK } from "./classify";
 import type { Lang, MessageSet, OutreachMode, Profile } from "./types";
 
@@ -422,6 +423,17 @@ export class MessageBuilder extends ProfileVoice {
       : "Just a gentle nudge on my earlier message - I completely understand if the timing is off. If there is anything I can help with on my side, happy to. Thank you!";
     return this.finish([g, "", body]);
   }
+}
+
+let reused: { key: string; build: (input: MessageContext) => MessageSet } | null = null;
+
+export function messageWriter(profile: Profile): (input: MessageContext) => MessageSet {
+  const key = JSON.stringify(profile);
+  if (reused?.key === key) return reused.build;
+  const builder = new MessageBuilder(JSON.parse(key) as Profile);
+  const build = memoize((input: string) => builder.build(JSON.parse(input) as MessageContext));
+  reused = { key, build: (input) => build(JSON.stringify(input)) };
+  return reused.build;
 }
 
 export function profileGaps(profile: Profile): string[] {
