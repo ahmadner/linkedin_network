@@ -1023,7 +1023,8 @@ button.route-stop:hover:not(:disabled) { background: var(--surface); border-colo
   .route-label { position: static; margin-inline-start: var(--space-4); }
 }
 
-.person-text, .task-text { justify-items: start; }
+.person-text, .task-text { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+.task-text > * { max-inline-size: 100%; }
 @media (pointer: coarse) {
   #app :is(input:not([type="checkbox"]), select, textarea) { font-size: 16px; }
   #app input[type="checkbox"] { inline-size: 1.5rem; block-size: 1.5rem; }
