@@ -250,12 +250,14 @@ export interface Contact extends MessageSet {
   greetingName: string;
   profileUrl: string;
   slug: string;
+  photo: string;
   email: string;
   emailValid: boolean;
   companyClean: string;
   companyRaw: string;
   companies: string[];
   companyKeys: string[];
+  companyAliases: string[];
   headlineCompany: string;
   companyKey: string;
   industry: string;
@@ -294,6 +296,7 @@ export interface Contact extends MessageSet {
 export interface CompanyRow {
   key: string;
   name: string;
+  aliases: string[];
   industry: string;
   count: number;
   bestScore: number;

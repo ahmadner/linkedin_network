@@ -73,10 +73,18 @@ export function memberIdOf(...values: unknown[]): string {
   return "";
 }
 
+function decodeSlug(slug: string): string {
+  try {
+    return decodeURIComponent(slug);
+  } catch {
+    return slug;
+  }
+}
+
 export function slugFromUrl(url: string): string {
   const m = /linkedin\.com\/in\/([^/?#]+)/i.exec(url);
   if (!m?.[1]) return "";
-  const slug = decodeURIComponent(m[1]);
+  const slug = decodeSlug(m[1]);
   return MEMBER_ID.test(slug) ? "" : slug.toLowerCase();
 }
 
@@ -142,6 +150,13 @@ export function parseConnections(json: unknown): CollectedConnection[] {
   return [...out.values()];
 }
 
+export function pageRows(json: unknown): number {
+  const root = isObj(json) ? json : {};
+  const data = isObj(root.data) ? root.data : root;
+  const rows = data["*elements"] ?? data.elements;
+  return Array.isArray(rows) ? rows.length : 0;
+}
+
 const MAX_COMPANIES = 10;
 
 export function companiesUrl(memberIds: string[]): string {
@@ -203,9 +218,13 @@ function samePerson(a: ParsedParty, b: ParsedParty): boolean {
   return a.name !== "" && a.name === b.name;
 }
 
-function asParty(p: ParsedParty, owner: Owner): Party {
+export type SlugIndex = ReadonlyMap<string, string>;
+
+const NO_SLUGS: SlugIndex = new Map();
+
+function asParty(p: ParsedParty, owner: Owner, slugs: SlugIndex): Party {
   const isOwner = (owner.memberId !== "" && p.memberId === owner.memberId) || (owner.slug !== "" && p.slug === owner.slug);
-  return isOwner ? { name: owner.name || p.name, slug: owner.slug } : { name: p.name, slug: p.slug };
+  return isOwner ? { name: owner.name || p.name, slug: owner.slug } : { name: p.name, slug: p.slug || slugs.get(p.memberId) || "" };
 }
 
 export interface ParsedConversation {
@@ -238,7 +257,7 @@ function parentConversations(g: Graph): Map<Obj, string> {
   return parents;
 }
 
-export function parseMessages(json: unknown, conversations: Map<string, ParsedConversation>, owner: Owner, conversationUrn = ""): CollectedMessage[] {
+export function parseMessages(json: unknown, conversations: Map<string, ParsedConversation>, owner: Owner, conversationUrn = "", slugs: SlugIndex = NO_SLUGS): CollectedMessage[] {
   const g = new Graph(json);
   const parents = parentConversations(g);
   const out = new Map<string, CollectedMessage>();
@@ -259,8 +278,8 @@ export function parseMessages(json: unknown, conversations: Map<string, ParsedCo
       id,
       conversationId,
       at: new Date(deliveredAt).toISOString(),
-      from: asParty(from, owner),
-      to: to.map((p) => asParty(p, owner)),
+      from: asParty(from, owner, slugs),
+      to: to.map((p) => asParty(p, owner, slugs)),
       content: textOf(obj.body).slice(0, 4000),
     });
   }
@@ -272,12 +291,14 @@ export interface QueryIds {
   messages: string;
 }
 
+const NARROWED_LIST = /nextCursor:|category:(?!PRIMARY_INBOX|INBOX)/;
+
 export function findGraphqlUrls(resourceUrls: string[]): QueryIds {
   let conversations = "";
   let messages = "";
   for (const url of resourceUrls) {
     if (!url.includes("voyagerMessagingGraphQL/graphql") || /keywords/i.test(url)) continue;
-    if (/queryId=messengerConversations\.[0-9a-f]+/.test(url) && url.includes("mailboxUrn")) conversations = url;
+    if (/queryId=messengerConversations\.[0-9a-f]+/.test(url) && url.includes("mailboxUrn") && !NARROWED_LIST.test(url)) conversations = url;
     if (/queryId=messengerMessages\.[0-9a-f]+/.test(url) && url.includes("conversationUrn")) messages = url;
   }
   return { conversations, messages };
@@ -395,7 +416,7 @@ export function inviteRequest(recipientId: string, note: string): WriteRequest {
 }
 
 export const MEMBER_ID = /^ACoA[A-Za-z0-9_-]{10,}$/;
-export const VANITY_SLUG = /^[a-z0-9\-._%]{2,100}$/;
+export const VANITY_SLUG = /^[a-z0-9\-._%]{2,600}$/;
 
 export function candidateFrom(raw: { id: string; name: string; headline: string; degree: string }): Candidate | null {
   const id = raw.id.trim();

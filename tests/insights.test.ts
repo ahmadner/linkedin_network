@@ -21,6 +21,7 @@ function person(id: string, patch: { bucket?: Bucket; days?: number | null; recr
     id,
     fullName: id,
     companyKeys: [],
+    companyAliases: [],
     bucket: patch.bucket ?? "C",
     score: 0,
     isRecruiter: patch.recruiter ?? false,
@@ -39,7 +40,7 @@ function post(at: string): Post {
   return { id: at, at, text: "", url: "", sharedUrl: "", media: "", origin: "export", metrics: null };
 }
 
-const waiting = { lastDirection: "them -> me" };
+const waiting = { lastDirection: "them -> me", received: 1 };
 
 describe("weekly pulse", () => {
   it("counts unique people per rolling week ending today", () => {

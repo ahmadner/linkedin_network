@@ -6,11 +6,22 @@ const STATE = "state";
 const IMAGES = "images";
 const LEGACY_KEY = "current";
 const PART_PREFIX = "part:";
-const PARTS = ["profile", "overrides", "dataset", "tracking", "log", "inbox", "opportunities", "ai", "content"] as const satisfies ReadonlyArray<keyof AppState>;
+export const STATE_PARTS = ["profile", "overrides", "dataset", "tracking", "log", "inbox", "opportunities", "ai", "content"] as const satisfies ReadonlyArray<keyof AppState>;
 
+export type StatePart = (typeof STATE_PARTS)[number];
 type StoreName = typeof STATE | typeof IMAGES;
 
+let connection: Promise<IDBDatabase> | null = null;
+
 function open(): Promise<IDBDatabase> {
+  connection ??= connect().catch((error: unknown) => {
+    connection = null;
+    throw error;
+  });
+  return connection;
+}
+
+function connect(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
@@ -18,7 +29,14 @@ function open(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STATE)) db.createObjectStore(STATE);
       if (!db.objectStoreNames.contains(IMAGES)) db.createObjectStore(IMAGES);
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = db.onversionchange = () => {
+        db.close();
+        connection = null;
+      };
+      resolve(db);
+    };
     request.onerror = () => reject(request.error ?? new Error("IndexedDB is not available"));
   });
 }
@@ -29,40 +47,36 @@ function run<T>(name: StoreName, mode: IDBTransactionMode, action: (store: IDBOb
       new Promise<T>((resolve, reject) => {
         const tx = db.transaction(name, mode);
         const request = action(tx.objectStore(name));
-        tx.oncomplete = () => {
-          db.close();
-          resolve(request ? request.result : (undefined as T));
-        };
-        tx.onerror = tx.onabort = () => {
-          db.close();
-          reject(tx.error ?? new Error("IndexedDB transaction failed"));
-        };
+        tx.oncomplete = () => resolve(request ? request.result : (undefined as T));
+        tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+        if (mode === "readwrite") tx.commit();
       }),
   );
 }
 
 export async function loadStoredState(): Promise<unknown> {
   const legacy = await run<unknown>(STATE, "readonly", (store) => store.get(LEGACY_KEY));
-  if (legacy) return legacy;
-  const entries: Array<[string, unknown]> = [];
-  await run(STATE, "readonly", (store) => {
-    const cursor = store.openCursor(IDBKeyRange.bound(PART_PREFIX, `${PART_PREFIX}\uffff`));
-    cursor.onsuccess = () => {
-      const at = cursor.result;
-      if (!at) return;
-      entries.push([String(at.key).slice(PART_PREFIX.length), at.value]);
-      at.continue();
-    };
-  });
-  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+  if (legacy) await saveStoredParts(legacy as Partial<AppState>);
+  const parts = await loadStoredParts(STATE_PARTS);
+  return Object.keys(parts).length > 0 ? parts : undefined;
 }
 
-export function saveStoredState(state: AppState, withDataset: boolean): Promise<void> {
-  return run(STATE, "readwrite", (store) => {
-    for (const part of PARTS) {
-      if (part === "dataset" && !withDataset) continue;
-      store.put(state[part], `${PART_PREFIX}${part}`);
+export async function loadStoredParts(parts: readonly StatePart[]): Promise<Record<string, unknown>> {
+  const out: Record<string, unknown> = {};
+  await run(STATE, "readonly", (store) => {
+    for (const part of parts) {
+      const request = store.get(`${PART_PREFIX}${part}`);
+      request.onsuccess = () => {
+        if (request.result !== undefined) out[part] = request.result;
+      };
     }
+  });
+  return out;
+}
+
+export function saveStoredParts(parts: Partial<AppState>): Promise<void> {
+  return run(STATE, "readwrite", (store) => {
+    for (const part of STATE_PARTS) if (parts[part] !== undefined) store.put(parts[part], `${PART_PREFIX}${part}`);
     store.delete(LEGACY_KEY);
   });
 }

@@ -13,9 +13,16 @@ export function threadId(messages: StoredMessage[]): string {
   return "";
 }
 
+function messagingUrl(id: string): string {
+  return THREAD_ID.test(id) ? `https://www.linkedin.com/messaging/thread/${encodeURIComponent(id)}/` : "";
+}
+
 export function threadUrl(messages: StoredMessage[]): string {
-  const id = threadId(messages);
-  return id ? `https://www.linkedin.com/messaging/thread/${encodeURIComponent(id)}/` : "";
+  return messagingUrl(threadId(messages));
+}
+
+export function conversationUrl(conversationId: string): string {
+  return messagingUrl(conversationKey(conversationId));
 }
 
 export function profileLink(url: string): string {

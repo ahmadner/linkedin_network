@@ -42,8 +42,10 @@ async function runBatch<T>(ctx: Ctx, label: string, items: T[], work: (item: T, 
     }
   }, () => controller?.abort());
   controller = null;
+  const stopped = cfg.signal?.aborted ?? false;
   keepFallbackModel(ctx, from, cfg);
   if (fatal) ctx.toast(`وقفنا بعد ${done} من ${items.length}. ${aiErrorText(fatal, cfg.model)}`, "error");
+  else if (stopped) ctx.toast(`وقفنا بعد ${done} من ${items.length}. اللي خلص انحفظ.`);
   else if (failed > 0) ctx.toast(`${failed} طلب فشل: ${aiErrorText(firstError, cfg.model)}`, "error");
   else if (done > 0) ctx.toast(`تم: ${done}`);
 }
@@ -54,16 +56,20 @@ export function renderAi(ctx: Ctx): HTMLElement {
   const remember = h("input", { type: "checkbox", checked: isKeyRemembered(), "aria-describedby": "remember-hint" });
   const options = MODELS.some(([id]) => id === state.ai.model) ? MODELS : [...MODELS, [state.ai.model, ""] as [string, string]];
   const model = h("select", {}, options.map(([id, note]) => h("option", { value: id, selected: id === state.ai.model }, note ? `${id}: ${note}` : id)));
-  model.addEventListener("change", () => ctx.store.update((s) => (s.ai.model = model.value), { recompute: false }));
+  model.addEventListener("change", () => ctx.store.update((s) => (s.ai.model = model.value), { recompute: false, emit: false }));
 
-  const saveKey = (): void => {
+  const saveKey = (): boolean => {
     const value = keyInput.value.trim();
-    if (value && !looksLikeKey(value)) return ctx.toast("المفتاح لازم يبلش بـ sk-", "error");
+    if (value && !looksLikeKey(value)) {
+      ctx.toast("المفتاح لازم يبلش بـ sk-", "error");
+      return false;
+    }
     setApiKey(value, remember.checked);
     ctx.toast(value ? "انحفظ المفتاح بهاد المتصفح بس" : "انمسح المفتاح");
+    return true;
   };
   const test = async (): Promise<void> => {
-    saveKey();
+    if (!saveKey()) return;
     const key = getApiKey();
     if (!key) return;
     const chosen = ctx.store.state.ai.model;
@@ -160,7 +166,7 @@ export function renderAi(ctx: Ctx): HTMLElement {
       ),
     ),
     card("ميزات الذكاء الاصطناعي",
-      h("p", { class: "muted" }, "بيتبعت لـ OpenAI: معلوماتك المهنية، واسم الشخص الأول ومنصبه وشركته، وآخر كم رسالة بينكم إذا موجودة. ما بينبعت إيميلات ولا روابط بروفايل."),
+      h("p", { class: "muted" }, "بيتبعت لـ OpenAI: معلوماتك المهنية، واسم الشخص الأول ومنصبه وشركته، وآخر كم رسالة بينكم إذا موجودة. وطلب التعريف وخطة الأسبوع بصفحة الفرص بياخدوا كمان أسماء ومسميات الأشخاص اللي فيهم. ما بينبعت إيميلات ولا روابط بروفايل، وإذا كانت مكتوبة جوا الرسائل بنخفيها."),
       h("div", { class: "action" },
         h("div", {}, h("strong", {}, "تصنيف المجهولين"), h("p", { class: "muted" }, `${fmtNumber(unknown.length)} شخص مستواهم أو تخصصهم أو قطاعهم Unknown. بيتصنفوا على دفعات من ${CLASSIFY_BATCH}.`)),
         h("button", { type: "button", disabled: !hasData || unknown.length === 0, onclick: () => void classify() }, "صنّفهم"),

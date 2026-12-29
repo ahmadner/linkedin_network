@@ -69,7 +69,7 @@ export function asNumber(value: unknown, fallback: number): number {
 }
 
 export function asStringList(value: unknown, maxItems = 500): string[] {
-  if (typeof value === "string") return value.split(/[,\n]/).map((v) => v.trim()).filter(Boolean).slice(0, maxItems);
+  if (typeof value === "string") return value.split(/[,،\n]/).map((v) => v.trim()).filter(Boolean).slice(0, maxItems);
   if (!Array.isArray(value)) return [];
   return value.map((v) => asString(v, 300).trim()).filter(Boolean).slice(0, maxItems);
 }

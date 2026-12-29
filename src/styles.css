@@ -366,6 +366,7 @@ button.kpi:hover:not(:disabled) { background: var(--surface); border-color: var(
 .bulk { display: flex; justify-content: space-between; align-items: center; gap: var(--space-4) var(--space-6); flex-wrap: wrap; padding: var(--space-3) var(--space-5); background: var(--accent-soft); border-radius: var(--radius); border: 1px solid var(--border); }
 .bulk-count { display: inline-flex; align-items: baseline; gap: var(--space-4); flex-wrap: wrap; }
 .bulk-actions { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-6); align-items: center; }
+.bulk-actions > .row { min-inline-size: 0; flex-wrap: wrap; }
 .bulk select { max-inline-size: 15rem; }
 
 .scroll { overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); max-inline-size: 100%; }
@@ -409,6 +410,7 @@ input.short { inline-size: 8rem; }
 .drawer-backdrop { position: absolute; inset: 0; background: var(--scrim); }
 .drawer { position: relative; inline-size: min(620px, 100vw); block-size: 100%; background: var(--surface); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; outline: none; animation: slide-in .18s ease-out; }
 @keyframes slide-in { from { transform: translateX(-24px); opacity: .4; } }
+.settled .drawer { animation: none; }
 @media (prefers-reduced-motion: reduce) { .drawer { animation: none; } }
 .drawer-head { padding: var(--space-6) var(--space-7) 0; border-block-end: 1px solid var(--border); display: grid; gap: var(--space-5); background: var(--surface); }
 .drawer-top { display: flex; justify-content: space-between; gap: var(--space-3); align-items: flex-start; }
@@ -445,6 +447,7 @@ input.short { inline-size: 8rem; }
 .inbox-layout { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); gap: var(--space-6); align-items: start; }
 .conv-pane { display: grid; gap: var(--space-4); padding: var(--space-5); min-inline-size: 0; }
 .conv-pane .search-box { flex: none; }
+.conv-pane .presets { flex-wrap: wrap; overflow: visible; }
 .conv-tools { justify-content: space-between; }
 .conv-tools p { margin: 0; }
 .conv-list { list-style: none; margin: 0 calc(-1 * var(--space-3)); padding: 0; display: grid; gap: var(--space-0); max-block-size: calc(100dvh - 21rem); min-block-size: 18rem; overflow-y: auto; scrollbar-width: thin; }
@@ -500,7 +503,7 @@ button.inbox-name:hover { text-decoration: underline; }
   .chat-actions { justify-content: flex-start; }
   .chat-analysis { margin-inline: var(--space-4); }
   .chat-status { padding-inline: var(--space-5); }
-  .chat-body { padding-inline: var(--space-4); max-block-size: none; min-block-size: 0; overflow: visible; }
+  .chat-body { padding-inline: var(--space-4); max-block-size: 70dvh; min-block-size: 0; overscroll-behavior: contain; }
   .conv-list { max-block-size: none; overflow: visible; }
   .bubble { max-inline-size: 88%; }
 }

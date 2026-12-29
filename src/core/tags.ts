@@ -3,10 +3,6 @@ import type { Contact } from "./types";
 const MAX_TAGS = 20;
 const MAX_TAG_LENGTH = 40;
 
-export function splitTags(value: string): string[] {
-  return normalizeTags(value.split(/[,،]/));
-}
-
 export function normalizeTags(values: string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -25,10 +21,9 @@ export function tagCounts(contacts: Contact[]): Array<[string, number]> {
   const counts = new Map<string, [string, number]>();
   for (const c of contacts) {
     for (const tag of c.tracking.tags) {
-      const key = tag.toLowerCase();
-      const known = counts.get(key);
-      if (known) known[1] += 1;
-      else counts.set(key, [tag, 1]);
+      const entry = counts.get(tag.toLowerCase());
+      if (entry) entry[1] += 1;
+      else counts.set(tag.toLowerCase(), [tag, 1]);
     }
   }
   return [...counts.values()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));

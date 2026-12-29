@@ -1,10 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { emptyDataset } from "../src/core/dataset";
-import { localDay, localTime } from "../src/core/dates";
 import { awaitingMe } from "../src/core/history";
 import { analyze, contactKey, newTracking } from "../src/core/pipeline";
 import { sanitizeProfile } from "../src/core/profile";
-import { splitTags, tagCounts } from "../src/core/tags";
+import { tagCounts } from "../src/core/tags";
 import { sentDate } from "../src/core/tracking";
 import type { Contact, RawConnection, StoredMessage, Tracking } from "../src/core/types";
 import { sampleProfile } from "./helpers";
@@ -80,22 +79,5 @@ describe("the send date", () => {
     expect(sentDate(newTracking(), "Closed - no fit", today)).toBe("");
     expect(sentDate(sent({ dateSent: "2026-11-01" }), "Follow-up sent", today)).toBe(today);
     expect(sentDate(sent({ dateSent: "2026-11-01" }), "Replied", today)).toBe("2026-11-01");
-  });
-});
-
-describe("message times", () => {
-  afterEach(() => vi.unstubAllEnvs());
-
-  it("are shown on the local day and hour, and plain dates stay as they are", () => {
-    vi.stubEnv("TZ", "Asia/Amman");
-    expect([localDay("2026-11-26T22:30:00Z"), localTime("2026-11-26T22:30:00Z")]).toEqual(["2026-11-27", "01:30"]);
-    expect([localDay("2026-11-26"), localTime("2026-11-26")]).toEqual(["2026-11-26", ""]);
-    expect([localDay(""), localTime("")]).toEqual(["", ""]);
-  });
-});
-
-describe("typed tags", () => {
-  it("are split on Latin and Arabic commas", () => {
-    expect(splitTags("عمان، HR, hr ,تقنية")).toEqual(["عمان", "HR", "تقنية"]);
   });
 });

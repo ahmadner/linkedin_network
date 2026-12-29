@@ -1,5 +1,5 @@
 import { conversationKey } from "./dataset";
-import { threadUrl } from "./links";
+import { conversationUrl } from "./links";
 import { asRecord, asString } from "./profile";
 import { personKey } from "./text";
 import type { Party, StoredMessage } from "./types";
@@ -42,7 +42,6 @@ export interface Conversation {
   status: Exclude<ConversationStatus, "done">;
   pending: number;
   thread: string;
-  search: string;
 }
 
 export function partyKey(p: Party): string {
@@ -52,6 +51,15 @@ export function partyKey(p: Party): string {
 function counterpartOf(m: StoredMessage): Party[] {
   const parties = m.outgoing ? m.to : [m.from];
   return parties.filter((p) => p.slug || p.name);
+}
+
+function mergeNamesakes(people: Party[]): Party[] {
+  const linked = new Map<string, number>();
+  for (const p of people) {
+    const key = p.slug ? personKey(p.name) : "";
+    if (key) linked.set(key, (linked.get(key) ?? 0) + 1);
+  }
+  return people.filter((p) => p.slug || linked.get(personKey(p.name)) !== 1);
 }
 
 function threadKey(m: StoredMessage): string {
@@ -64,9 +72,34 @@ function byTime(a: StoredMessage, b: StoredMessage): number {
   return a.at < b.at ? -1 : a.at > b.at ? 1 : 0;
 }
 
-function conversationOf(key: string, list: StoredMessage[]): Conversation {
+function toSecond(at: string): string {
+  return at.slice(0, 19);
+}
+
+export function sameMoment(a: string, b: string): boolean {
+  return toSecond(a) === toSecond(b);
+}
+
+function ownKeys(messages: StoredMessage[]): Set<string> {
+  const keys = new Set<string>();
+  const seen = new Set<string>();
+  for (const { from, outgoing } of messages) {
+    if (!outgoing || seen.has(`${from.slug}|${from.name}`)) continue;
+    seen.add(`${from.slug}|${from.name}`);
+    keys.add(from.slug).add(personKey(from.name));
+  }
+  keys.delete("");
+  return keys;
+}
+
+function silentMembers(m: StoredMessage, own: Set<string>): Party[] {
+  if (m.outgoing || m.to.length < 2 || own.size === 0) return [];
+  return m.to.filter((p) => (p.slug || p.name) && !own.has(p.slug) && !own.has(personKey(p.name)));
+}
+
+function conversationOf(key: string, list: StoredMessage[], own: Set<string>): Conversation {
   list.sort(byTime);
-  const thread = threadUrl(list);
+  const thread = conversationUrl(list[0]!.conversationId);
   const items: InboxItem[] = new Array<InboxItem>(list.length);
   const people = new Map<string, Party>();
   let laterIn = false;
@@ -75,7 +108,7 @@ function conversationOf(key: string, list: StoredMessage[]): Conversation {
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const message = list[i]!;
     const counterpart = counterpartOf(message);
-    for (const p of counterpart) {
+    for (const p of [...counterpart, ...silentMembers(message, own)]) {
       const id = partyKey(p);
       const known = people.get(id);
       if (!known || (!known.name && p.name)) people.set(id, p);
@@ -87,7 +120,7 @@ function conversationOf(key: string, list: StoredMessage[]): Conversation {
     else laterIn = true;
   }
   const last = list[list.length - 1]!;
-  const party = [...people.values()];
+  const party = mergeNamesakes([...people.values()]);
   return {
     key,
     items,
@@ -96,11 +129,11 @@ function conversationOf(key: string, list: StoredMessage[]): Conversation {
     status: last.outgoing ? "awaiting_them" : "awaiting_me",
     pending,
     thread,
-    search: `${party.map((p) => p.name).join(" ")} ${list.map((m) => m.content).join(" ")}`.toLowerCase(),
   };
 }
 
 export function buildConversations(messages: StoredMessage[]): Conversation[] {
+  const own = ownKeys(messages);
   const groups = new Map<string, StoredMessage[]>();
   for (const m of messages) {
     const key = threadKey(m);
@@ -108,7 +141,7 @@ export function buildConversations(messages: StoredMessage[]): Conversation[] {
     if (list) list.push(m);
     else groups.set(key, [m]);
   }
-  return [...groups].map(([key, list]) => conversationOf(key, list)).sort((a, b) => byTime(b.last, a.last));
+  return [...groups].map(([key, list]) => conversationOf(key, list, own)).sort((a, b) => byTime(b.last, a.last));
 }
 
 let cached: { messages: StoredMessage[]; length: number; conversations: Conversation[] } | null = null;
@@ -122,7 +155,7 @@ export function conversations(messages: StoredMessage[]): Conversation[] {
 
 export function activeOverride(conv: Pick<Conversation, "key" | "last">, overrides: Record<string, InboxOverride>): InboxOverride | null {
   const o = overrides[conv.key];
-  return o && conv.last.at <= o.at ? o : null;
+  return o && toSecond(conv.last.at) <= toSecond(o.at) ? o : null;
 }
 
 export function statusOf(conv: Conversation, overrides: Record<string, InboxOverride>): ConversationStatus {
@@ -131,7 +164,7 @@ export function statusOf(conv: Conversation, overrides: Record<string, InboxOver
 
 const DIRECTION: Record<ConversationStatus, string> = { awaiting_me: "them -> me", awaiting_them: "me -> them", done: "done" };
 
-export function manualDirections(messages: StoredMessage[], overrides: Record<string, InboxOverride>): Map<string, string> {
+export function manualDirections(messages: StoredMessage[], overrides: Record<string, InboxOverride>, contactSlugs?: ReadonlySet<string>): Map<string, string> {
   const out = new Map<string, string>();
   if (Object.keys(overrides).length === 0) return out;
   const latest = new Map<string, Conversation>();
@@ -144,6 +177,19 @@ export function manualDirections(messages: StoredMessage[], overrides: Record<st
     const o = activeOverride(conv, overrides);
     if (o) out.set(id, DIRECTION[o.status]);
   }
+  if (!contactSlugs) return out;
+  const taken = new Set<string>();
+  for (const conv of latest.values()) {
+    const p = conv.people[0]!;
+    if (!p.slug || contactSlugs.has(p.slug)) taken.add(personKey(p.name));
+  }
+  for (const [id, conv] of latest) {
+    const name = personKey(conv.people[0]!.name);
+    const direction = out.get(id);
+    if (!direction || !name || taken.has(name)) continue;
+    taken.add(name);
+    out.set(name, direction);
+  }
   return out;
 }
 
@@ -153,7 +199,7 @@ export function sanitizeInbox(value: unknown): Record<string, InboxOverride> {
     const r = asRecord(raw);
     const status = asString(r.status, 40) as ConversationStatus;
     const at = asString(r.at, 40);
-    if (key.length <= 300 && CONVERSATION_STATUSES.includes(status) && at) out[key] = { status, at };
+    if (key.length <= 1500 && CONVERSATION_STATUSES.includes(status) && at) out[key] = { status, at };
   }
   return out;
 }

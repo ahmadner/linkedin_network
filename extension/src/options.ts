@@ -1,7 +1,8 @@
 import type { CollectedConnection, SyncOptions, SyncSince } from "./protocol";
 
-const HOUR_MS = 60 * 60_000;
+export const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
+const MAX_UNREAD_MS = 14 * DAY_MS;
 
 export function sanitizeOptions(value: Partial<SyncOptions> | undefined): SyncOptions {
   const max = Number(value?.maxConversations);
@@ -48,4 +49,30 @@ export function companyTargets(connections: CollectedConnection[], since: SyncSi
 export function messagesSinceMs(newestMessageAt: string, quick: boolean): number {
   const ms = newestMessageAt ? Date.parse(newestMessageAt) : 0;
   return Number.isFinite(ms) && ms > 0 ? ms - (quick ? HOUR_MS : DAY_MS) : 0;
+}
+
+export function withUnread(sinceMs: number, unreadFrom: number, nowMs: number): number {
+  return sinceMs > 0 && unreadFrom > 0 ? Math.min(sinceMs, Math.max(unreadFrom, nowMs - MAX_UNREAD_MS)) : sinceMs;
+}
+
+const RESUME_WINDOW_MS = HOUR_MS / 2;
+const FULL_RESUME_WINDOW_MS = 3 * DAY_MS;
+
+export function resumeWindowMs(since: SyncSince): number {
+  return since.newestConnectionAt && since.newestMessageAt ? RESUME_WINDOW_MS : FULL_RESUME_WINDOW_MS;
+}
+
+export interface UnreadThread {
+  urn: string;
+  from: number;
+  tries: number;
+}
+
+const MAX_THREAD_TRIES = 5;
+
+export function nextUnread(previous: UnreadThread[], lost: string[], sinceMs: number): UnreadThread[] {
+  const known = new Map(previous.map((t) => [t.urn, t]));
+  return lost
+    .map((urn) => ({ urn, from: Math.min(sinceMs, known.get(urn)?.from ?? sinceMs), tries: (known.get(urn)?.tries ?? 0) + 1 }))
+    .filter((t) => t.tries < MAX_THREAD_TRIES);
 }

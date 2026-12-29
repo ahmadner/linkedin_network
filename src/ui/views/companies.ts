@@ -1,5 +1,5 @@
 import type { CompanyRow, Contact } from "../../core/types";
-import { searchMatcher } from "../../core/search";
+import { rankCompanies, searchTerms } from "../../core/search";
 import { COMPANY_COLUMNS } from "../../io/excel";
 import { avatar, badge, exportLinks, noData, type Ctx } from "../context";
 import { fmtNumber, h, replace } from "../dom";
@@ -20,25 +20,32 @@ function bestContacts(contacts: Contact[]): Map<string, Contact> {
   return best;
 }
 
-function memberNames(contacts: Contact[]): Map<string, string> {
-  const names = new Map<string, string>();
-  for (const c of contacts) for (const key of c.companyKeys) names.set(key, `${names.get(key) ?? ""}\n${c.fullName}`);
-  return names;
+function membersByCompany(contacts: Contact[]): Map<string, Contact[]> {
+  const members = new Map<string, Contact[]>();
+  for (const c of contacts) {
+    for (const key of c.companyKeys) {
+      const list = members.get(key);
+      if (list) list.push(c);
+      else members.set(key, [c]);
+    }
+  }
+  return members;
 }
 
 export function renderCompanies(ctx: Ctx): HTMLElement {
   if (!ctx.store.hasData) return noData(ctx);
   const all = ctx.store.analysis.companies;
   const best = bestContacts(ctx.store.analysis.contacts);
-  const names = memberNames(ctx.store.analysis.contacts);
+  const members = membersByCompany(ctx.store.analysis.contacts);
   const host = h("div", { class: "view" });
   const draw = (): void => {
-    const found = searchMatcher(view.q);
-    const list = all.filter((r) => (!view.recruiters || r.hasRecruiter) && found(r.name, r.industry, names.get(r.key) ?? ""));
+    const hits = rankCompanies(all.filter((r) => !view.recruiters || r.hasRecruiter), members, searchTerms(view.q));
+    const list = hits.map((hit) => hit.row);
+    const people = new Map(hits.map((hit) => [hit.row.key, hit.person]));
     const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
     view.page = Math.min(view.page, pages - 1);
     const entry = (r: CompanyRow): HTMLElement => {
-      const c = best.get(r.key);
+      const c = people.get(r.key) ?? best.get(r.key);
       if (!c) return h("span", { class: "muted" }, r.topContact || "—");
       return h("button", { type: "button", class: "task-main", onclick: () => openContact(ctx, c.id) }, avatar(ctx, c),
         h("span", { class: "task-text" }, h("span", { class: "task-name" }, c.fullName), h("span", { class: "task-sub", dir: "auto" }, c.positionPrimary || c.positionClean)));

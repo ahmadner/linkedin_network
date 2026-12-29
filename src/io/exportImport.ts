@@ -27,8 +27,9 @@ export function expandFiles(files: NamedFile[]): Map<string, Uint8Array> {
     if (f.name.toLowerCase().endsWith(".zip")) {
       const entries = unzipSync(f.bytes, { filter: (entry) => isWanted(entry.name) });
       for (const [path, bytes] of Object.entries(entries)) out.set(baseName(path), bytes);
-    } else if (isWanted(f.name)) {
-      out.set(baseName(f.name), f.bytes);
+    } else {
+      const name = baseName(f.name).replace(/\s*\(\d+\)(?=\.csv$)/, "");
+      if (isWanted(name)) out.set(name, f.bytes);
     }
   }
   if (!out.has("connections.csv")) {
