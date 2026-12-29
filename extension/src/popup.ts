@@ -19,8 +19,7 @@ function render(job: JobStatus | null): void {
   }
   el("status").textContent = job.error ? `${STATE_TEXT[job.state]}: ${arabicError(job.error)}` : STATE_TEXT[job.state];
   el("counts").textContent = `أشخاص: ${job.counts.connections} · محادثات: ${job.counts.conversations} · رسائل: ${job.counts.messages}`;
-  el("notes").textContent = job.notes.join(" ");
-  el("cancel").hidden = job.state !== "running";
+  el("notes").textContent = job.notes.map(arabicError).join(" ");
 }
 
 const POSTS_TEXT: Record<PostsJob["state"], string> = {
@@ -35,13 +34,27 @@ function renderPosts(job: PostsJob | null): void {
 }
 
 async function refresh(): Promise<void> {
+  try {
+    await show();
+  } catch {
+    el("status").textContent = "الإضافة ما ردّت. سكّر هالنافذة وافتحها مرة ثانية.";
+  }
+}
+
+async function cancel(): Promise<void> {
+  await Promise.allSettled([chrome.runtime.sendMessage({ type: "cancel" }), chrome.runtime.sendMessage({ type: "posts-cancel" })]);
+  await refresh();
+}
+
+async function show(): Promise<void> {
   const response = (await chrome.runtime.sendMessage({ type: "status" })) as JobResponse | undefined;
   render(response?.job ?? null);
   const posts = (await chrome.runtime.sendMessage({ type: "posts-status" })) as PostsJobResponse | undefined;
   renderPosts(posts?.job ?? null);
+  el("cancel").hidden = response?.job?.state !== "running" && posts?.job?.state !== "running";
 }
 
 el("open").addEventListener("click", () => void chrome.tabs.create({ url: __TOOL_URL__ }));
-el("cancel").addEventListener("click", () => void chrome.runtime.sendMessage({ type: "cancel" }).then(refresh));
+el("cancel").addEventListener("click", () => void cancel());
 void refresh();
 setInterval(() => void refresh(), 2000);

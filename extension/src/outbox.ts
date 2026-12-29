@@ -16,13 +16,19 @@ const MAX_GAP_MS = 120_000;
 const MAX_FAILURES_IN_ROW = 3;
 const DAY_MS = 24 * 60 * 60_000;
 const SLUG = /^[a-z0-9\-._%]{2,600}$/;
+const STOP_KEY = "outboxStop";
 const STOPPED = "Stopped by you.";
 const UNCONFIRMED = "LinkedIn did not confirm this send. Check on LinkedIn before sending it again.";
 const SEARCH_URL = "https://www.linkedin.com/search/results/people/";
 
+const ALREADY_SENT = "Already sent to this person.";
+const REFUSED = /^LinkedIn answered [1-4]\d\d\b/;
+
 interface SentEntry {
   kind: OutboxKind;
   at: number;
+  to?: string;
+  text?: string;
 }
 
 let busy = false;
@@ -47,10 +53,14 @@ async function sentLog(): Promise<SentEntry[]> {
   return log.filter((e) => Date.now() - e.at < 7 * DAY_MS);
 }
 
-async function recordSent(kind: OutboxKind): Promise<void> {
+async function recordSent(entry: Omit<SentEntry, "at">): Promise<void> {
   const log = await sentLog();
-  log.push({ kind, at: Date.now() });
+  log.push({ ...entry, at: Date.now() });
   await chrome.storage.local.set({ sentLog: log });
+}
+
+export function alreadySent(log: SentEntry[], kind: OutboxKind, to: string, text: string): boolean {
+  return log.some((e) => e.kind === kind && e.to === to && (kind === "invite" || e.text === text));
 }
 
 export async function usage(): Promise<Record<OutboxKind, OutboxUsage>> {
@@ -116,7 +126,7 @@ async function settleInterrupted(job: OutboxJob): Promise<void> {
     item.error = UNCONFIRMED;
     item.at = now();
     job.nextAt = Date.now() + randomGap();
-    await recordSent(job.kind);
+    await recordSent({ kind: job.kind });
     await saveOutbox(job);
   }
   await chrome.storage.local.remove("outboxSending");
@@ -151,12 +161,10 @@ async function createOutbox(kind: OutboxKind, drafts: unknown): Promise<OutboxJo
 export async function stopOutbox(): Promise<OutboxJob | null> {
   stopRequested = true;
   const job = await loadOutbox();
+  if (job?.state === "running") await chrome.storage.local.set({ [STOP_KEY]: job.id });
   if (job?.state === "running" && !busy) {
     await settleInterrupted(job);
-    job.state = "stopped";
-    job.error = "Stopped by you.";
-    await saveOutbox(job);
-    await chrome.alarms.clear(OUTBOX_ALARM);
+    await finish(job, "stopped", STOPPED);
   }
   return job;
 }
@@ -197,22 +205,25 @@ async function memberIdFor(tabId: number, item: OutboxItem): Promise<string> {
 
 async function sendOne(tabId: number, job: OutboxJob, item: OutboxItem): Promise<void> {
   const recipient = await memberIdFor(tabId, item);
+  if (alreadySent(await sentLog(), item.kind, recipient, item.text)) throw new Error(ALREADY_SENT);
   const request = item.kind === "message" ? messageRequest(ownerId, recipient, item.text, crypto.randomUUID(), trackingId()) : inviteRequest(recipient, item.text);
   if (stopRequested) throw new StopError(STOPPED);
   await markSending(job, item);
   try {
     await pageRequest(tabId, request.url, { method: "POST", body: request.body, retry: false });
   } catch (error) {
-    if (isFatal(error) || (error instanceof Error && error.message.startsWith("LinkedIn answered"))) throw error;
-    await recordSent(job.kind);
+    if (isFatal(error) || (error instanceof Error && REFUSED.test(error.message))) throw error;
+    await recordSent({ kind: job.kind });
     throw new Error(UNCONFIRMED);
   }
+  await recordSent({ kind: job.kind, to: recipient, text: item.text });
 }
 
 async function finish(job: OutboxJob, state: "done" | "stopped", error = ""): Promise<void> {
   job.state = state;
   job.error = error;
   await saveOutbox(job);
+  await chrome.storage.local.remove(STOP_KEY);
   await chrome.alarms.clear(OUTBOX_ALARM);
   await closeTabs("outbox");
 }
@@ -233,6 +244,7 @@ async function sendNext(): Promise<void> {
   const job = await loadOutbox();
   if (!job || job.state !== "running") return;
   await settleInterrupted(job);
+  stopRequested ||= (await chrome.storage.local.get(STOP_KEY))[STOP_KEY] === job.id;
   if (stopRequested) return;
   const item = job.items.find((i) => i.state === "pending");
   if (!item) return finish(job, "done");
@@ -247,7 +259,6 @@ async function sendNext(): Promise<void> {
     await sendOne(tabId, job, item);
     item.state = "sent";
     item.at = now();
-    await recordSent(job.kind);
     if (!job.items.some((i) => i.state === "pending")) return await finish(job, "done");
     job.nextAt = Date.now() + randomGap();
     await saveOutbox(job);
@@ -257,11 +268,11 @@ async function sendNext(): Promise<void> {
     item.state = "failed";
     item.error = message;
     item.at = now();
-    const index = job.items.indexOf(item);
-    const recent = job.items.slice(Math.max(0, index - MAX_FAILURES_IN_ROW + 1), index + 1);
+    const recent = job.items.filter((i) => i.state !== "pending" && i.error !== ALREADY_SENT).slice(-MAX_FAILURES_IN_ROW);
     if (recent.length === MAX_FAILURES_IN_ROW && recent.every((i) => i.state === "failed")) {
       return await finish(job, "stopped", `Stopped after ${MAX_FAILURES_IN_ROW} failed sends in a row: ${message}`);
     }
+    if (!job.items.some((i) => i.state === "pending")) return await finish(job, "done");
     job.nextAt = Date.now() + randomGap();
     await saveOutbox(job);
   } finally {

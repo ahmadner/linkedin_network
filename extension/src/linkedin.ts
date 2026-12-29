@@ -150,6 +150,13 @@ export function parseConnections(json: unknown): CollectedConnection[] {
   return [...out.values()];
 }
 
+export function pageRows(json: unknown): number {
+  const root = isObj(json) ? json : {};
+  const data = isObj(root.data) ? root.data : root;
+  const rows = data["*elements"] ?? data.elements;
+  return Array.isArray(rows) ? rows.length : 0;
+}
+
 const MAX_COMPANIES = 10;
 
 export function companiesUrl(memberIds: string[]): string {
@@ -211,9 +218,13 @@ function samePerson(a: ParsedParty, b: ParsedParty): boolean {
   return a.name !== "" && a.name === b.name;
 }
 
-function asParty(p: ParsedParty, owner: Owner): Party {
+export type SlugIndex = ReadonlyMap<string, string>;
+
+const NO_SLUGS: SlugIndex = new Map();
+
+function asParty(p: ParsedParty, owner: Owner, slugs: SlugIndex): Party {
   const isOwner = (owner.memberId !== "" && p.memberId === owner.memberId) || (owner.slug !== "" && p.slug === owner.slug);
-  return isOwner ? { name: owner.name || p.name, slug: owner.slug } : { name: p.name, slug: p.slug };
+  return isOwner ? { name: owner.name || p.name, slug: owner.slug } : { name: p.name, slug: p.slug || slugs.get(p.memberId) || "" };
 }
 
 export interface ParsedConversation {
@@ -246,7 +257,7 @@ function parentConversations(g: Graph): Map<Obj, string> {
   return parents;
 }
 
-export function parseMessages(json: unknown, conversations: Map<string, ParsedConversation>, owner: Owner, conversationUrn = ""): CollectedMessage[] {
+export function parseMessages(json: unknown, conversations: Map<string, ParsedConversation>, owner: Owner, conversationUrn = "", slugs: SlugIndex = NO_SLUGS): CollectedMessage[] {
   const g = new Graph(json);
   const parents = parentConversations(g);
   const out = new Map<string, CollectedMessage>();
@@ -267,8 +278,8 @@ export function parseMessages(json: unknown, conversations: Map<string, ParsedCo
       id,
       conversationId,
       at: new Date(deliveredAt).toISOString(),
-      from: asParty(from, owner),
-      to: to.map((p) => asParty(p, owner)),
+      from: asParty(from, owner, slugs),
+      to: to.map((p) => asParty(p, owner, slugs)),
       content: textOf(obj.body).slice(0, 4000),
     });
   }
