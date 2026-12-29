@@ -1,8 +1,8 @@
 import { daysBetween } from "./dates";
-import { activeOverride, conversations, type Conversation, type InboxOverride } from "./inbox";
+import { activeOverride, conversations, sameMoment, type Conversation, type InboxOverride } from "./inbox";
 import { companyIndex } from "./companies";
 import { personKey } from "./text";
-import type { CompanyRow, Contact, ConversationAnalysis, Profile, StoredMessage } from "./types";
+import type { CompanyRow, Contact, ConversationAnalysis, Party, Profile, StoredMessage } from "./types";
 
 export type GapKind = "industry" | "company" | "function";
 export type GapLevel = "none" | "weak" | "ok";
@@ -94,7 +94,7 @@ const RECRUITER_TITLE = "Technical Recruiter";
 const DONE_STATUS = "Closed - no fit";
 
 const SIGNAL_RE =
-  /\b(vacanc\w*|openings?|open\s+(?:role|position)s?|hiring|interview\w*|cv|resume|résumé|referr\w*|refer\s+you|job\s+(?:offer|opening|post\w*|description)|position|apply|application)\b|وظيف[؀-ۿ]*|شاغر|مقابل[ةه]|سيرت[كي]|السيرة\s*الذاتية|سي\s*في|ترشيح|رشّح|رشح[؀-ۿ]*|توظيف|فرصة\s*عمل|تقديم|قدّم/i;
+  /\b(vacanc\w*|openings?|open\s+(?:role|position)s?|hiring|interview\w*|cv|resume|résumé|referr\w*|refer\s+you|job\s+(?:offer|opening|post\w*|description)|position|apply|application)\b|وظيف[؀-ۿ]*|شاغر|مقابل[ةه]|سيرت[كي]|السيرة\s*الذاتية|(?<![؀-ۿ])[وبل]?(?:ال|لل)?سي\s*في(?![؀-ۿ])|ترشيح|رشّح|رشح[؀-ۿ]*|توظيف|فرص[ةه]?\s*(?:عمل|شغل)|تقديم|قدّم/i;
 
 export function linkedinPeopleSearch(keywords: string): string {
   return `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(keywords.trim())}`;
@@ -232,10 +232,10 @@ export function suggestPeople(contacts: Contact[], limit = 60): PersonSuggestion
     perCompany.set(key, used + 1);
     return true;
   };
-  const ranked = [...contacts].filter((c) => c.bucket !== "X").sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const ranked = [...contacts].filter((c) => c.bucket !== "X" && !isClosed(c)).sort((a, b) => b.score - a.score || a.idx - b.idx);
 
   for (const c of ranked) {
-    if (c.mode !== "nudge" || (c.daysSinceContact ?? 0) < FOLLOW_UP_AFTER_DAYS || c.bucket === "D") continue;
+    if (c.mode !== "nudge" || (c.daysSinceContact ?? 0) < FOLLOW_UP_AFTER_DAYS || c.bucket === "D" || c.history.lastDirection === "done") continue;
     if (take(c)) out.push({ contact: c, action: "follow_up", reason: `بعتتله قبل ${c.daysSinceContact ?? "?"} يوم وما رد. ${scoreReason(c)}` });
   }
   for (const c of ranked) {
@@ -338,7 +338,8 @@ export function dormantContacts(contacts: Contact[], historyOf: (c: Contact) => 
 function snippetAround(text: string, at: number, max = 160): string {
   const clean = text.replace(/\s+/g, " ").trim();
   if (clean.length <= max) return clean;
-  const start = Math.max(0, Math.min(at - Math.floor(max / 3), clean.length - max));
+  const hit = text.slice(0, at).replace(/\s+/g, " ").trimStart().length;
+  const start = Math.max(0, Math.min(hit - Math.floor(max / 3), clean.length - max));
   return `${start > 0 ? "…" : ""}${clean.slice(start, start + max).trim()}${start + max < clean.length ? "…" : ""}`;
 }
 
@@ -370,18 +371,27 @@ export function opportunitySignals(input: SignalInput): Signal[] {
     const key = personKey(c.fullName);
     if (key && !byName.has(key)) byName.set(key, c);
   }
+  const all = conversations(messages);
+  const talked = new Set(all.flatMap((conv) => conv.people.map((p) => p.slug)).filter((slug) => bySlug.has(slug)));
+  const find = (party: Party): Contact | null => {
+    const known = party.slug ? bySlug.get(party.slug) : undefined;
+    if (known) return known;
+    const named = byName.get(personKey(party.name));
+    return named && !(party.slug && talked.has(named.slug)) ? named : null;
+  };
   const since = new Date(Date.parse(today) - SIGNAL_DAYS * 86_400_000).toISOString().slice(0, 10);
   const out: Signal[] = [];
-  for (const conv of conversations(messages)) {
+  const seen = new Set<string>();
+  for (const conv of all) {
     if (conv.last.at.slice(0, 10) < since) break;
     if (conv.people.length !== 1) continue;
     const override = activeOverride(conv, inbox);
     if (override?.status === "done") continue;
     const party = conv.people[0]!;
-    const contact = (party.slug ? bySlug.get(party.slug) : undefined) ?? byName.get(personKey(party.name)) ?? null;
+    const contact = find(party);
     if (contact && isClosed(contact)) continue;
     const analysis = analyses[`conversation:${conv.key}`.slice(0, 300)] ?? (contact ? analyses[contact.id] : undefined);
-    const aiFresh = analysis && analysis.lastMessageAt === conv.last.at;
+    const aiFresh = analysis && sameMoment(analysis.lastMessageAt, conv.last.at);
     if (aiFresh && analysis.stage === "closed") continue;
     const ai = analysis?.stage === "opportunity";
     const match = ai ? null : signalMatch(conv, since);
@@ -389,13 +399,16 @@ export function opportunitySignals(input: SignalInput): Signal[] {
     const quoteSource = match?.message ?? lastIncoming(conv.items.map((i) => i.message));
     const awaiting = (override?.status ?? conv.status) === "awaiting_me";
     const days = daysBetween(conv.last.at.slice(0, 10), today);
-    const nextStep = ai && analysis.next_step_ar
+    const nextStep = ai && aiFresh && analysis.next_step_ar
       ? analysis.next_step_ar
       : awaiting ? "هم آخر من كتب. ردّ عليهم اليوم وثبّت الخطوة الجاية (موعد، CV، أو اسم الشخص المسؤول)."
         : days >= FOLLOW_UP_AFTER_DAYS ? `آخر رسالة منك قبل ${days} يوم. ابعت متابعة قصيرة واسأل عن الخطوة الجاية.`
           : "رديت عليهم. استنى ردّهم كم يوم، وجهّز اللي ممكن يطلبوه.";
+    const id = playId("signal", contact?.id ?? `conversation:${conv.key}`);
+    if (seen.has(id)) continue;
+    seen.add(id);
     out.push({
-      id: playId("signal", contact?.id ?? `conversation:${conv.key}`),
+      id,
       key: conv.key,
       contact,
       name: contact?.fullName ?? party.name,

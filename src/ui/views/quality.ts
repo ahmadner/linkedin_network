@@ -1,6 +1,8 @@
 import { card, noData, type Ctx } from "../context";
 import { fmtNumber, h } from "../dom";
 
+const FLAGGED_ROWS = 500;
+
 export function renderQuality(ctx: Ctx): HTMLElement {
   if (!ctx.store.hasData) return noData(ctx);
   const { contacts, quality, profileGaps } = ctx.store.analysis;
@@ -24,7 +26,7 @@ export function renderQuality(ctx: Ctx): HTMLElement {
     ["قطاع غير معروف", count((c) => c.industry === "Unknown")],
     ["تصنيفات من AI", count((c) => c.aiClassified)],
   ];
-  const flagged = contacts.filter((c) => c.issues.length > 0).slice(0, 500);
+  const flagged = contacts.filter((c) => c.issues.length > 0);
   return h("div", { class: "view" },
     profileGaps.length > 0 ? card("نواقص بملفك", h("ul", {}, profileGaps.map((g) => h("li", {}, g))), h("button", { type: "button", class: "secondary", onclick: () => ctx.go("profile") }, "كمّل ملفك")) : null,
     card("مصدر البيانات وجودتها", h("div", { class: "scroll", tabindex: 0, role: "region", "aria-label": "مصدر البيانات وجودتها" }, h("table", { class: "grid compact" }, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", {}, v))))))),
@@ -39,9 +41,10 @@ export function renderQuality(ctx: Ctx): HTMLElement {
       ),
     ),
     flagged.length > 0 ? card(`سطور فيها ملاحظات (${fmtNumber(flagged.length)})`,
+      flagged.length > FLAGGED_ROWS ? h("p", { class: "muted small" }, `هون أول ${fmtNumber(FLAGGED_ROWS)} سطر.`) : null,
       h("div", { class: "scroll short", tabindex: 0, role: "region", "aria-label": "سطور فيها ملاحظات" }, h("table", { class: "grid compact" },
         h("thead", {}, h("tr", {}, h("th", {}, "الاسم"), h("th", {}, "الشركة"), h("th", {}, "الملاحظة"))),
-        h("tbody", {}, flagged.map((c) => h("tr", {}, h("td", {}, c.fullName), h("td", {}, c.companyClean), h("td", {}, c.issues.join(", "))))),
+        h("tbody", {}, flagged.slice(0, FLAGGED_ROWS).map((c) => h("tr", {}, h("td", {}, c.fullName), h("td", {}, c.companyClean), h("td", {}, c.issues.join(", "))))),
       ))) : null,
   );
 }

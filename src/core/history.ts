@@ -1,5 +1,5 @@
 import { contactSlugs, conversationIndex, PersonIndex, type ConversationIndex } from "./conversations";
-import { daysBetween } from "./dates";
+import { daysBetween, localDay } from "./dates";
 import { slugOf } from "./text";
 import type { Contact, ContactHistory, Dataset, HistoryEvent, LogEntry, OutreachMode, StoredInvitation, StoredMessage, Tracking } from "./types";
 
@@ -25,10 +25,10 @@ function pushUnique(list: string[], value: string): void {
   if (value && !list.includes(value)) list.push(value);
 }
 
-function noteDates(h: ContactHistory, at: string | null, outgoing: boolean): void {
+function noteDates(h: ContactHistory, at: string | null, outgoing: boolean, afterSameDay: boolean): void {
   if (!at) return;
   if (!h.firstContact || at < h.firstContact) h.firstContact = at;
-  if (!h.lastContact || at >= h.lastContact) {
+  if (!h.lastContact || at > h.lastContact || (at === h.lastContact && afterSameDay)) {
     h.lastContact = at;
     h.lastDirection = outgoing ? "me -> them" : "them -> me";
   }
@@ -36,19 +36,19 @@ function noteDates(h: ContactHistory, at: string | null, outgoing: boolean): voi
 
 type AppliedEvent = Omit<HistoryEvent, "slug" | "name">;
 
-function apply(h: ContactHistory, e: AppliedEvent): void {
+function apply(h: ContactHistory, e: AppliedEvent, afterSameDay = true): void {
   if (e.kind === "invitation") {
     if (e.outgoing) h.invitationSent = true;
     else h.invitationReceived = true;
   } else if (e.outgoing) h.sentByMe += 1;
   else h.received += 1;
-  noteDates(h, e.at, e.outgoing);
+  noteDates(h, e.at, e.outgoing, afterSameDay);
   pushUnique(h.channels, e.channel);
   pushUnique(h.sources, e.source);
 }
 
 export function awaitingMe(c: Pick<Contact, "history" | "tracking">): boolean {
-  return c.history.lastDirection === "them -> me" && c.tracking.status !== "Closed - no fit";
+  return c.history.lastDirection === "them -> me" && c.history.sentByMe + c.history.received > 0 && c.tracking.status !== "Closed - no fit";
 }
 
 export const SENT_STATUSES = new Set(["Note sent", "Message sent", "Follow-up sent", "Replied", "Meeting booked", "Referred"]);
@@ -93,7 +93,7 @@ export class HistoryIndex {
     for (const e of events) this.events.add(e, e);
   }
 
-  lookup(slug: string, fullName: string): { history: ContactHistory; matchedBy: string } {
+  lookup(slug: string, fullName: string, tracked: HistoryEvent[] = []): { history: ContactHistory; matchedBy: string } {
     const who = { slug, fullName };
     const invitations = this.invitations.find(who);
     const messages = this.conversations.find(who);
@@ -101,9 +101,14 @@ export class HistoryIndex {
     const history = emptyHistory();
     for (const i of invitations.items) apply(history, invitationEvent(i));
     for (const m of messages.items) apply(history, messageEvent(m));
-    for (const e of events.items) apply(history, e);
+    const lastMessageDay = messages.items.length > 0 ? history.lastContact : null;
+    for (const e of events.items) apply(history, e, e.at !== lastMessageDay);
+    const counted = { sentByMe: history.sentByMe, received: history.received };
+    for (const e of tracked) apply(history, e, e.at !== lastMessageDay);
+    if (counted.sentByMe > 0) history.sentByMe = counted.sentByMe;
+    if (counted.received > 0) history.received = counted.received;
     if (history.sentByMe === 0 && invitations.items.some((i) => i.outgoing && i.note.trim())) history.sentByMe = 1;
-    const matches = [invitations.matchedBy, messages.matchedBy, events.matchedBy];
+    const matches = [invitations.matchedBy, messages.matchedBy, events.matchedBy, tracked.length > 0 ? "profile URL" : ""];
     return { history, matchedBy: matches.includes("profile URL") ? "profile URL" : matches.includes("name match") ? "name match" : "" };
   }
 }
@@ -114,7 +119,7 @@ export function hasMessageData(dataset: Dataset): boolean {
 
 function messageEvent(m: StoredMessage): AppliedEvent {
   return {
-    at: m.at.slice(0, 10) || null,
+    at: localDay(m.at) || null,
     outgoing: m.outgoing,
     kind: "message",
     source: m.origin === "linkedin" ? "LinkedIn sync" : "messages.csv",
@@ -132,6 +137,13 @@ function invitationEvent(i: StoredInvitation): AppliedEvent {
   };
 }
 
+function agoAr(days: number): string {
+  if (days <= 0) return "اليوم";
+  if (days === 1) return "مبارح";
+  if (days === 2) return "قبل يومين";
+  return `قبل ${days} ${days <= 10 ? "أيام" : "يوم"}`;
+}
+
 export function outreachMode(h: ContactHistory, today: string, messageData: boolean): { mode: OutreachMode; advice: string; adviceAr: string } {
   if (!contactedBefore(h)) {
     return messageData
@@ -140,7 +152,7 @@ export function outreachMode(h: ContactHistory, today: string, messageData: bool
   }
   const days = h.lastContact ? daysBetween(h.lastContact, today) : null;
   const when = days === null ? "date unknown" : `${days} days ago`;
-  const whenAr = days === null ? "تاريخ مش معروف" : `قبل ${days} يوم`;
+  const whenAr = days === null ? "تاريخ مش معروف" : agoAr(days);
 
   if (h.sentByMe > 0 && h.received === 0) {
     if (days !== null && days < 30) {

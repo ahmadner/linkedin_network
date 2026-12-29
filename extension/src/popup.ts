@@ -1,3 +1,4 @@
+import { arabicError } from "../../src/ui/errors";
 import type { JobResponse, JobStatus, PostsJob, PostsJobResponse } from "./protocol";
 
 declare const __TOOL_URL__: string;
@@ -16,7 +17,7 @@ function render(job: JobStatus | null): void {
     el("status").textContent = "ما في مزامنة لسا. افتح الأداة واضغط مزامنة.";
     return;
   }
-  el("status").textContent = job.error ? `${STATE_TEXT[job.state]}: ${job.error}` : STATE_TEXT[job.state];
+  el("status").textContent = job.error ? `${STATE_TEXT[job.state]}: ${arabicError(job.error)}` : STATE_TEXT[job.state];
   el("counts").textContent = `أشخاص: ${job.counts.connections} · محادثات: ${job.counts.conversations} · رسائل: ${job.counts.messages}`;
   el("notes").textContent = job.notes.join(" ");
   el("cancel").hidden = job.state !== "running";
@@ -30,7 +31,7 @@ const POSTS_TEXT: Record<PostsJob["state"], string> = {
 };
 
 function renderPosts(job: PostsJob | null): void {
-  el("posts").textContent = job ? `${POSTS_TEXT[job.state]}: ${job.counts.posts} منشور${job.error ? ` (${job.error})` : ""}` : "";
+  el("posts").textContent = job ? `${POSTS_TEXT[job.state]}: ${job.counts.posts} منشور${job.error ? ` (${arabicError(job.error)})` : ""}` : "";
 }
 
 async function refresh(): Promise<void> {

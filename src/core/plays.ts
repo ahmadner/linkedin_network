@@ -1,5 +1,5 @@
-import { ProfileVoice } from "./messages";
-import type { PlayKind } from "./opportunities";
+import { ProfileVoice, sentence, withArticle } from "./messages";
+import { isTwoWay, type PlayKind } from "./opportunities";
 import type { Contact, Lang } from "./types";
 
 export interface PlayBrief {
@@ -22,17 +22,13 @@ export class PlayWriter extends ProfileVoice {
     return { ar: this.render(brief, "ar"), en: this.render(brief, "en") };
   }
 
-  private role(lang: Lang): string {
-    return (this.profile.me.target_roles[0] ?? "").trim() || this.myRole(lang);
-  }
-
   private proof(lang: Lang): string[] {
     const h = this.highlight(lang);
     const skills = this.skills(lang);
     const line = lang === "ar"
       ? `أنا ${this.myRole(lang)}${this.yearsPhrase(lang)}${skills ? `، وبشتغل بـ ${skills}` : ""}.`
       : `I am ${this.roleWithArticle()}${this.yearsPhrase(lang)}${skills ? `, working with ${skills}` : ""}.`;
-    return h ? [line, h.endsWith(".") ? h : `${h}.`] : [line];
+    return h ? [line, sentence(h, lang)] : [line];
   }
 
   private close(lang: Lang, withCv: boolean): string[] {
@@ -43,9 +39,10 @@ export class PlayWriter extends ProfileVoice {
   private render(b: PlayBrief, lang: Lang): string {
     const ar = lang === "ar";
     const g = this.greeting(b.person.greetingName, lang);
-    const role = this.role(lang);
+    const role = this.wantedRole();
     const at = this.atCompany(b.company, lang);
     const target = b.target;
+    const spoke = isTwoWay(b.person);
     const targetRole = target ? target.positionPrimary || target.positionClean : "";
     const targetName = target ? target.fullName : "";
 
@@ -53,35 +50,35 @@ export class PlayWriter extends ProfileVoice {
       case "intro":
         return this.finish(ar
           ? [g, "", "بتمنى تكون بخير.", "",
-            `بدور على دور ${role}${at}، وشفت إن ${targetName}${targetRole ? ` (${targetRole})` : ""} معكم بالشركة.`,
+            `بدور على ${role ? `دور ${role}` : "فرصة"}${at}، وشفت إن ${targetName}${targetRole ? ` (${targetRole})` : ""} معكم بالشركة.`,
             "بتعرفه؟ إذا مرتاح، بتقدر تعرّفني عليه برسالة قصيرة؟ هاي نبذة جاهزة بتقدر تبعتها كما هي:", "",
             ...this.proof(lang).map((l) => `> ${l}`), "",
             "وإذا ما بتعرفه منيح أو مش مناسب، ولا يهمك أبدًا.",
             ...this.close(lang, true)]
           : [g, "", "Hope you are doing well.", "",
-            `I am looking at ${role} roles${at}, and I noticed ${targetName}${targetRole ? ` (${targetRole})` : ""} is on your team.`,
+            `I am looking at ${role ? `${role} ` : ""}roles${at}, and I noticed ${targetName}${targetRole ? ` (${targetRole})` : ""} is on your team.`,
             "Do you know them? If you are comfortable, could you introduce me with a short note? Here is a blurb you can forward as is:", "",
             ...this.proof(lang).map((l) => `> ${l}`), "",
             "If you do not know them well or it is not a good fit, no worries at all.",
             ...this.close(lang, true)]);
       case "direct":
         return this.finish(ar
-          ? [g, "", b.person.contactedBefore ? "بتمنى تكون بخير، وشكرًا على حكينا السابق." : `شفت ${this.theirRolePhrase(b.person.positionPrimary || b.person.positionClean, b.company, lang)}، وحبيت أتواصل معك مباشرة.`, "",
+          ? [g, "", spoke ? "بتمنى تكون بخير، وشكرًا على حكينا السابق." : `شفت ${this.theirRolePhrase(b.person.positionPrimary || b.person.positionClean, b.company, lang)}، وحبيت أتواصل معك مباشرة.`, "",
             ...this.proof(lang), "",
-            `بدور على دور ${role}، وبتساءل إذا فريقكم بيوظّف هلأ أو قريبًا بهالمجال، أو مين الشخص الأنسب أحكي معه.`,
+            `بدور على ${role ? `دور ${role}` : "فرصة مناسبة"}، وبتساءل إذا فريقكم بيوظّف هلأ أو قريبًا بهالمجال، أو مين الشخص الأنسب أحكي معه.`,
             ...this.close(lang, true)]
-          : [g, "", b.person.contactedBefore ? "Hope you are doing well, and thanks again for our last chat." : `I came across ${this.theirRolePhrase(b.person.positionPrimary || b.person.positionClean, b.company, lang)} and wanted to reach out directly.`, "",
+          : [g, "", spoke ? "Hope you are doing well, and thanks again for our last chat." : `I came across ${this.theirRolePhrase(b.person.positionPrimary || b.person.positionClean, b.company, lang)} and wanted to reach out directly.`, "",
             ...this.proof(lang), "",
-            `I am looking for a ${role} role and wanted to ask whether your team is hiring for it now or soon, or who the best person to talk to would be.`,
+            `I am looking for ${role ? withArticle(role) : "a suitable"} role and wanted to ask whether your team is hiring for it now or soon, or who the best person to talk to would be.`,
             ...this.close(lang, true)]);
       case "expand":
         return this.finish(ar
-          ? [g, "", b.person.contactedBefore ? "بتمنى تكون بخير." : `شفت ${this.theirRolePhrase(b.person.positionPrimary || b.person.positionClean, b.company, lang)}، وحبيت أسألك سؤال سريع.`, "",
-            `مهتم بفرص ${role}${at}. بتعرف مين المسؤول عن التوظيف بالفريق التقني عندكم؟ أو إذا عندك 15 دقيقة، بحب أسمع منك كيف الشغل عندكم من جوا.`, "",
+          ? [g, "", spoke ? "بتمنى تكون بخير." : `شفت ${this.theirRolePhrase(b.person.positionPrimary || b.person.positionClean, b.company, lang)}، وحبيت أسألك سؤال سريع.`, "",
+            `مهتم بفرص ${role || "شغل"}${at}. بتعرف مين المسؤول عن التوظيف بالفريق التقني عندكم؟ أو إذا عندك 15 دقيقة، بحب أسمع منك كيف الشغل عندكم من جوا.`, "",
             ...this.proof(lang),
             ...this.close(lang, false)]
-          : [g, "", b.person.contactedBefore ? "Hope you are doing well." : `I came across ${this.theirRolePhrase(b.person.positionPrimary || b.person.positionClean, b.company, lang)} and wanted to ask a quick question.`, "",
-            `I am interested in ${role} opportunities${at}. Do you know who handles hiring for the tech team? Or if you have 15 minutes, I would love to hear how things work there from the inside.`, "",
+          : [g, "", spoke ? "Hope you are doing well." : `I came across ${this.theirRolePhrase(b.person.positionPrimary || b.person.positionClean, b.company, lang)} and wanted to ask a quick question.`, "",
+            `I am interested in ${role || "job"} opportunities${at}. Do you know who handles hiring for the tech team? Or if you have 15 minutes, I would love to hear how things work there from the inside.`, "",
             ...this.proof(lang),
             ...this.close(lang, false)]);
       case "reconnect":

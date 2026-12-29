@@ -13,7 +13,9 @@ export function searchKey(value: string): string {
 }
 
 export function searchTerms(query: string): string[] {
-  return foldText(query).split(SEPARATORS).map((t) => t.replace(/^#+/, "")).filter(Boolean);
+  const terms = foldText(query).split(SEPARATORS).map((t) => t.replace(/^#+/, "")).filter(Boolean);
+  const raw = query.trim().toLowerCase();
+  return terms.length === 0 && raw ? [raw] : terms;
 }
 
 export function matchesTerms(text: string, terms: string[]): boolean {

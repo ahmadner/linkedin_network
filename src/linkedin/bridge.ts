@@ -34,8 +34,7 @@ function settle<T>(response: unknown, resolve: (value: T) => void, reject: (erro
 function viaRuntime<T>(rt: PageRuntime, request: Request): Promise<T> {
   return new Promise((resolve, reject) => {
     rt.sendMessage(EXTENSION_ID, request, (response) => {
-      const error = rt.lastError;
-      if (error) reject(new Error(error.message ?? "The extension did not answer."));
+      if (rt.lastError) reject(new Error("The extension did not answer."));
       else settle(response, resolve, reject);
     });
   });
@@ -118,6 +117,7 @@ async function pullAll<T>(part: "connections" | "messages" | "posts", onProgress
 export async function collectResult(job: JobStatus, onProgress: (label: string) => void): Promise<SyncPayload> {
   const connections = await pullAll<CollectedConnection>("connections", (d, t) => onProgress(`connections ${d}/${t}`));
   const messages = await pullAll<CollectedMessage>("messages", (d, t) => onProgress(`messages ${d}/${t}`));
+  if (connections.length < job.counts.connections || messages.length < job.counts.messages) throw new Error("The synced data was already taken by another page.");
   return sanitizeSyncPayload({ collectedAt: job.finishedAt || new Date().toISOString(), owner: job.owner, connections, messages, notes: job.notes });
 }
 

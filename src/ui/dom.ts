@@ -25,7 +25,7 @@ export function append(parent: Node, children: Array<Child | Child[]>): void {
 
 const FOCUSABLE = "a[href], button, input, select, textarea, summary, [tabindex]";
 
-interface FocusMark {
+export interface FocusMark {
   signature: string;
   index: number;
   path: number[];
@@ -34,7 +34,8 @@ interface FocusMark {
 
 function signature(el: Element): string {
   const text = /^(BUTTON|A|SUMMARY)$/.test(el.tagName) || el.getAttribute("role") === "tab" ? (el.textContent ?? "").trim().slice(0, 60) : "";
-  return [el.tagName, el.id, el.getAttribute("type"), el.getAttribute("role"), el.getAttribute("name"), el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("data-key"), text].join("|");
+  const label = el.closest("label")?.querySelector(".field-label")?.textContent ?? "";
+  return [el.tagName, el.id, el.getAttribute("type"), el.getAttribute("role"), el.getAttribute("name"), el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("data-key"), label, text].join("|");
 }
 
 function pathOf(root: Element, el: Element): number[] {
@@ -51,7 +52,7 @@ function atPath(root: Element, path: number[]): Element | null {
   return node;
 }
 
-function markFocus(root: Element): FocusMark | null {
+export function markFocus(root: Element): FocusMark | null {
   const active = document.activeElement;
   if (!active || active === root || !root.contains(active)) return null;
   const sig = signature(active);
@@ -66,7 +67,7 @@ function markFocus(root: Element): FocusMark | null {
   return { signature: sig, index: same.indexOf(active), path: pathOf(root, active), selection };
 }
 
-function restoreFocus(root: Element, mark: FocusMark): void {
+export function restoreFocus(root: Element, mark: FocusMark): void {
   if (root.contains(document.activeElement) && document.activeElement !== root) return;
   const same = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => signature(el) === mark.signature);
   const byPath = atPath(root, mark.path);
@@ -90,6 +91,120 @@ export function replace(parent: Element, ...children: Array<Child | Child[]>): v
   parent.replaceChildren();
   append(parent, children);
   if (mark) restoreFocus(parent, mark);
+}
+
+type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+
+const FIELDS = "input, textarea, select";
+const PLAIN_INPUTS = new Set(["button", "checkbox", "color", "file", "radio", "range", "reset", "submit"]);
+const USER_EVENTS = new Set(["change", "close", "search", "submit"]);
+
+export function fromUser(): boolean {
+  const event = window.event;
+  return event instanceof UIEvent || (event !== undefined && USER_EVENTS.has(event.type));
+}
+
+function isTyped(el: Element): el is Field {
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true;
+  return el instanceof HTMLInputElement && !PLAIN_INPUTS.has(el.type);
+}
+
+function labelsAround(el: Element): string {
+  const names: string[] = [];
+  for (let node: Element | null = el; node; node = node.parentElement) {
+    const label = node.getAttribute("aria-label") ?? document.getElementById(node.getAttribute("aria-labelledby") ?? "")?.textContent;
+    if (label) names.push(label);
+  }
+  const pressed = [...(el.closest("section")?.querySelectorAll('[aria-pressed="true"]') ?? [])].map((b) => b.textContent ?? "");
+  return [...names, ...pressed].join("|").replace(/[\d,]+/g, "");
+}
+
+function keyed<T extends Element>(items: T[], keyOf: (item: T) => string): Map<string, T> {
+  const seen = new Map<string, number>();
+  return new Map(items.map((item) => {
+    const key = keyOf(item);
+    const index = seen.get(key) ?? 0;
+    seen.set(key, index + 1);
+    return [`${key}#${index}`, item];
+  }));
+}
+
+function commitWhenLeft(el: Field): void {
+  let changed = false;
+  el.addEventListener("change", () => (changed = true), { once: true });
+  el.addEventListener("blur", () => {
+    if (!changed && el.isConnected) el.dispatchEvent(new Event("change", { bubbles: true }));
+  }, { once: true });
+}
+
+function stopEvent(e: Event): void {
+  e.stopImmediatePropagation();
+}
+
+export class ViewHost {
+  private readonly values = new WeakMap<Field, string>();
+  private readonly opened = new WeakMap<HTMLDetailsElement, boolean>();
+
+  constructor(private readonly root: HTMLElement) {}
+
+  private fields(): Map<string, Field> {
+    return keyed([...this.root.querySelectorAll(FIELDS)].filter(isTyped), signature);
+  }
+
+  private details(): Map<string, HTMLDetailsElement> {
+    return keyed([...this.root.querySelectorAll("details")], (el) => `${labelsAround(el)}|${el.querySelector("summary")?.textContent ?? ""}`);
+  }
+
+  private scrollers(): Map<string, Element> {
+    return keyed([...this.root.querySelectorAll("*")], (el) => `${el.tagName}.${el.className}`);
+  }
+
+  private pending(el: Field): boolean {
+    return el.value !== (this.values.get(el) ?? "");
+  }
+
+  commit(): void {
+    const el = document.activeElement;
+    if (el && this.root.contains(el) && isTyped(el) && !(el instanceof HTMLSelectElement) && this.pending(el)) el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  show(view: Node, same: boolean, keepTyped: boolean): void {
+    const typed = keepTyped ? [...this.fields()].filter(([, el]) => this.pending(el)) : [];
+    const active = document.activeElement;
+    const toggled = same ? [...this.details()].filter(([, el]) => el.open !== (this.opened.get(el) ?? false)) : [];
+    const scrolled = same ? [...this.scrollers()].filter(([, el]) => el.scrollTop !== 0 || el.scrollLeft !== 0).map(([key, el]) => ({ key, labels: labelsAround(el), top: el.scrollTop, left: el.scrollLeft })) : [];
+    const mark = markFocus(this.root);
+    this.root.classList.toggle("settled", same && this.root.querySelector(".drawer") !== null);
+
+    const quiet = ["change", "blur", "focusout"];
+    for (const type of quiet) this.root.addEventListener(type, stopEvent, true);
+    this.root.replaceChildren(view);
+    for (const type of quiet) this.root.removeEventListener(type, stopEvent, true);
+
+    const fields = this.fields();
+    for (const el of fields.values()) this.values.set(el, el.value);
+    const details = this.details();
+    for (const el of details.values()) this.opened.set(el, el.open);
+
+    for (const [key, old] of typed) {
+      const next = fields.get(key);
+      if (!next || next.value !== (this.values.get(old) ?? "")) continue;
+      next.value = old.value;
+      if (old === active) commitWhenLeft(next);
+    }
+    for (const [key, old] of toggled) {
+      const next = details.get(key);
+      if (next) next.open = old.open;
+    }
+    if (scrolled.length > 0) {
+      const scrollers = this.scrollers();
+      for (const { key, labels, top, left } of scrolled) {
+        const next = scrollers.get(key);
+        if (next && labelsAround(next) === labels) next.scrollTo({ top, left, behavior: "instant" });
+      }
+    }
+    if (mark) restoreFocus(this.root, mark);
+  }
 }
 
 export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number): (...args: A) => void {
@@ -157,8 +272,6 @@ export function select(options: Array<[string, string]>, value: string, onChange
   el.addEventListener("change", () => onChange(el.value));
   return el;
 }
-
-const PLAIN_INPUTS = new Set(["button", "checkbox", "color", "file", "radio", "range", "reset", "submit"]);
 
 export function isEditing(): boolean {
   const el = document.activeElement;

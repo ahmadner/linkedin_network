@@ -59,9 +59,10 @@ export interface JobStatus {
   options: SyncOptions;
   owner: Owner;
   counts: { connections: number; conversations: number; messages: number };
-  cursor: { connectionsStart: number; conversationsBefore: number; conversationIndex: number; companyIndex?: number };
+  cursor: { connectionsStart: number; conversationsBefore: number; conversationIndex: number; companyIndex?: number; retryCompanies?: string[]; retryThreads?: string[]; allCategories?: boolean };
   history?: boolean;
   companies?: boolean;
+  messagesFrom?: number;
   notes: string[];
   error: string;
 }

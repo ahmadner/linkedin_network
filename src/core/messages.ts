@@ -80,7 +80,7 @@ export function tidy(text: string): string {
   return text
     .replace(/[ \t]{2,}/g, " ")
     .replace(/\n{3,}/g, "\n\n")
-    .replace(/[ \t]+([,.،؛!?])/g, "$1")
+    .replace(/[ \t]+([,.،؛!?؟]+)(?=\s|$)/g, "$1")
     .trim();
 }
 
@@ -93,12 +93,22 @@ export function sentence(text: string, lang: Lang): string {
   return ends.some((e) => text.endsWith(e)) ? text : text + ".";
 }
 
+const LETTER_WITH_VOWEL_SOUND = /^[AEFHILMNORSX]/;
+const VOWEL_WITH_CONSONANT_SOUND = /^(?:uni(?![mn])|us[ae]|eu|ut[ie]|one\b)/i;
+
+export function withArticle(role: string): string {
+  const first = /^[\p{L}\p{N}]+/u.exec(role)?.[0] ?? "";
+  const acronym = /^[A-Z]{2,3}$/.test(first) && (first === role || role !== role.toUpperCase());
+  const vowel = acronym ? LETTER_WITH_VOWEL_SOUND.test(first) : /^[aeiou]/i.test(first) && !VOWEL_WITH_CONSONANT_SOUND.test(first);
+  return `${vowel ? "an" : "a"} ${role}`;
+}
+
 export function sincePhrase(days: number | null, lang: Lang): string {
   const ar = lang === "ar";
   if (days === null) return ar ? "قبل فترة" : "a while back";
   if (days <= 14) return ar ? "قبل أيام" : "a few days ago";
-  if (days <= 45) return ar ? "قبل أسابيع" : "a few weeks ago";
-  if (days <= 75) return ar ? "قبل شهر تقريبًا" : "about a month ago";
+  if (days <= 28) return ar ? "قبل أسابيع" : "a few weeks ago";
+  if (days <= 45) return ar ? "قبل شهر تقريبًا" : "about a month ago";
   if (days < 330) {
     const m = Math.max(2, Math.round(days / 30));
     if (ar) return m === 2 ? "قبل شهرين" : m <= 10 ? `قبل ${m} أشهر` : `قبل ${m} شهر`;
@@ -172,7 +182,12 @@ export class ProfileVoice {
     const me = this.profile.me;
     const role = this.myRole("en");
     if (!me.current_role.trim() && !(me.target_roles[0] ?? "").trim()) return role;
-    return `${/^[aeiou]/i.test(role) ? "an" : "a"} ${role}`;
+    return withArticle(role);
+  }
+
+  protected wantedRole(jobTitle = ""): string {
+    const me = this.profile.me;
+    return jobTitle.trim() || (me.target_roles[0] ?? "").trim() || me.current_role.trim();
   }
 
   protected yearsPhrase(lang: Lang): string {
@@ -231,12 +246,14 @@ export class ProfileVoice {
 
 
   protected finish(lines: string[]): string {
-    return clip(tidy(lines.join("\n")), this.messageLimit);
+    return clip(tidy(lines.join("\n")).replace(/[،,]$/, "."), this.messageLimit);
   }
 }
 
 export class MessageBuilder extends ProfileVoice {
-  build(ctx: MessageContext): MessageSet {
+  build(input: MessageContext): MessageSet {
+    const pitch = input.archetype !== "recruiter" || this.profile.targeting.goal === "job_search";
+    const ctx: MessageContext = pitch ? input : { ...input, archetype: "generic" };
     const out = {} as MessageSet;
     for (const lang of ["ar", "en"] as const) {
       if (ctx.mode === "nudge") {
@@ -256,6 +273,14 @@ export class MessageBuilder extends ProfileVoice {
 
   private ask(archetype: Archetype, lang: Lang): string {
     return this.pick(this.profile.targeting.goal === "job_search" ? JOB_ASK[archetype] : GENERAL_ASK, lang);
+  }
+
+  private recruiterAngle(lang: Lang): string {
+    const fields = this.profile.targeting.target_functions.filter((f) => f !== "Unknown" && FUNCTION_ANGLE[f]);
+    const field = fields.find((f) => f !== "HR & Recruiting") ?? fields[0];
+    if (!field) return lang === "ar" ? "وبدور على فرصة مناسبة بمجالي" : "and I am looking for a suitable role in my field";
+    const name = this.pick(FUNCTION_ANGLE[field]!, lang);
+    return lang === "ar" ? `والتوظيف في مجال ${name} تحديدًا الي بدور عليه` : `and ${name} is exactly the space I am targeting`;
   }
 
   private aboutMeBlock(lang: Lang, prefix: string): string[] {
@@ -340,7 +365,7 @@ export class MessageBuilder extends ProfileVoice {
       founder: `أنا ${role} ومعجب بالي بتبنوه${at}. حبيت أتواصل معك.`,
       peer: `أنا ${role} وشغلك قريب من مجالي. حبيت نبقى على تواصل.`,
       academic: `أنا ${role} ومهتم بالمجال الي بتشتغل فيه. حبيت نبقى على تواصل.`,
-      generic: `أنا ${role} وحبيت أضيفك لشبكتي المهنية${at}.`,
+      generic: `أنا ${role}، شفت شغلك${at} وحبيت أضيفك لشبكتي المهنية.`,
     };
     const article = this.roleWithArticle();
     const en: Record<Archetype, string> = {
@@ -350,7 +375,7 @@ export class MessageBuilder extends ProfileVoice {
       founder: `I am ${article} and I like what you are building${at}. Would love to connect.`,
       peer: `I am ${article} - your work is close to my field, so I would like to stay connected.`,
       academic: `I am ${article} and interested in the field you work in. Would like to stay connected.`,
-      generic: `I am ${article} and would like to add you to my professional network${at}.`,
+      generic: `I am ${article}. I came across your work${at} and would like to add you to my professional network.`,
     };
     const core = (lang === "ar" ? ar : en)[ctx.archetype];
     return clip(`${this.greeting(ctx.greetingName, lang)} ${core}`, this.noteLimit);
@@ -366,7 +391,7 @@ export class MessageBuilder extends ProfileVoice {
 
     if (lang === "ar") {
       const opener: Record<Archetype, string> = {
-        recruiter: `لاحظت ${role}، والتوظيف في مجال ${fn} تحديدًا الي بدور عليه.`,
+        recruiter: `لاحظت ${role}، ${this.recruiterAngle(lang)}.`,
         hiring_manager: `تابعت ${role}، و${angle}.`,
         senior_leader: `تابعت ${role}، و${angle}.`,
         founder: `شدني ${role}، و${angle}.`,
@@ -378,7 +403,7 @@ export class MessageBuilder extends ProfileVoice {
       return this.finish([g, "", opener[ctx.archetype], "", ...this.aboutMeBlock(lang, about), ...this.closing(lang, ask, "شكرًا لوقتك،")]);
     }
     const opener: Record<Archetype, string> = {
-      recruiter: `I came across ${role}, and ${fn} is exactly the space I am targeting.`,
+      recruiter: `I came across ${role}, ${this.recruiterAngle(lang)}.`,
       hiring_manager: `I have been following ${role} - ${angle}.`,
       senior_leader: `I have been following ${role} - ${angle}.`,
       founder: `${capitalize(role)} caught my attention - ${angle}.`,
@@ -395,7 +420,7 @@ export class MessageBuilder extends ProfileVoice {
     const body = lang === "ar"
       ? "بس بذكرك برسالتي السابقة - بفهم إذا الوقت مش مناسب. إذا في أي شي أقدر أساعد فيه من طرفي، أنا جاهز. شكرًا!"
       : "Just a gentle nudge on my earlier message - I completely understand if the timing is off. If there is anything I can help with on my side, happy to. Thank you!";
-    return tidy(`${g}\n\n${body}`);
+    return this.finish([g, "", body]);
   }
 }
 
