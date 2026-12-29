@@ -1,7 +1,8 @@
 import type { Candidate, OutboxItem, OutboxJob } from "../../extension/src/protocol";
 import { MAX_BATCH } from "./outreach";
 import { asRecord, asString } from "./profile";
-import { canonicalSlug } from "./text";
+import { canonicalSlug, memberIdFrom } from "./text";
+import type { Contact } from "./types";
 
 export const MAX_CANDIDATES = MAX_BATCH * 2;
 
@@ -12,6 +13,7 @@ const NOT_REPEATABLE = /did not confirm|already sent to this person/i;
 export interface MessageDraft {
   key: string;
   slug: string;
+  memberId: string;
   name: string;
   text: string;
 }
@@ -34,6 +36,14 @@ export function candidateId(c: Pick<Candidate, "slug" | "memberId">): string {
   return c.memberId || c.slug;
 }
 
+export function recipientOf(c: Pick<Contact, "slug" | "profileUrl">): Pick<MessageDraft, "slug" | "memberId"> {
+  return { slug: c.slug, memberId: c.slug ? "" : memberIdFrom(c.profileUrl) };
+}
+
+export function canMessage(c: Pick<Contact, "slug" | "profileUrl">): boolean {
+  return candidateId(recipientOf(c)) !== "";
+}
+
 function records(value: unknown): Array<Record<string, unknown>> {
   return Array.isArray(value) ? value.map(asRecord) : [];
 }
@@ -46,8 +56,8 @@ export function parseQueue(raw: string | null): SendQueue {
     return emptyQueue();
   }
   const messages = records(source.messages)
-    .map((r): MessageDraft => ({ key: asString(r.key, 600), slug: canonicalSlug(asString(r.slug, 600)), name: asString(r.name, 300), text: asString(r.text, TEXT_LIMIT) }))
-    .filter((d) => d.key !== "" && d.slug !== "");
+    .map((r): MessageDraft => ({ key: asString(r.key, 600), slug: canonicalSlug(asString(r.slug, 600)), memberId: asString(r.memberId, 100), name: asString(r.name, 300), text: asString(r.text, TEXT_LIMIT) }))
+    .filter((d) => d.key !== "" && candidateId(d) !== "");
   const candidates = records(source.candidates)
     .map((r): InviteDraft => ({
       slug: asString(r.slug, 600),

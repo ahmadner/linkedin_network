@@ -1,7 +1,7 @@
 import { AUTO_SYNC_MINUTES, nextAutoSyncAt, autoSyncDue, parseAutoSync, type AutoSyncSettings } from "../core/autoSync";
 import type { Ctx } from "./context";
 import { h, select } from "./dom";
-import { detectSync, lastSyncStart, linkedinSync, runSync, syncBusy, type ManualSyncOptions } from "./linkedinSync";
+import { detectSync, lastSyncStart, linkedinSync, recheckExtension, runSync, syncBusy, type ManualSyncOptions } from "./linkedinSync";
 
 const KEY = "lnt.autoSync";
 const CHECK_MS = 15_000;
@@ -50,6 +50,7 @@ export function startAutoSync(ctx: Ctx, rerender: () => void): void {
   if (started) return;
   started = true;
   const tick = (): void => {
+    if (linkedinSync.state === "missing") void recheckExtension(ctx, rerender);
     if (!ready(ctx) || syncBusy() || !navigator.onLine) return;
     if (!autoSyncDue(autoSyncSettings(), lastSyncStart(), Date.now())) return;
     void runSync(ctx, rerender, OPTIONS, true);
@@ -71,6 +72,7 @@ export function autoSyncStatus(ctx: Ctx): string {
   if (linkedinSync.state !== "ready") return `المزامنة التلقائية (${every}) بتشتغل لما تكون الإضافة موصولة.`;
   if (!hasBaseline(ctx)) return `المزامنة التلقائية (${every}) بتبدأ بعد أول مزامنة يدوية أو رفع الـ Export.`;
   if (syncBusy()) return `مزامنة تلقائية ${every}. في مزامنة شغّالة هلأ.`;
+  if (linkedinSync.autoError) return `آخر مزامنة تلقائية ما بلشت: ${linkedinSync.autoError} رح تجرب لحالها مرة ثانية ${every}.`;
   return `مزامنة تلقائية ${every}. الجاية تقريبًا الساعة ${clock(nextAutoSyncAt(settings, lastSyncStart(), Date.now()))}.`;
 }
 
@@ -92,6 +94,6 @@ export function autoSyncControls(ctx: Ctx, rerender: () => void): HTMLElement {
   );
   return h("div", { class: "auto-sync" },
     h("div", { class: "row tight wrap" }, h("label", { class: "check" }, toggle, " مزامنة تلقائية"), interval),
-    h("p", { class: linkedinSync.autoPaused ? "error-text small" : "muted small" }, autoSyncStatus(ctx)),
+    h("p", { class: linkedinSync.autoPaused || linkedinSync.autoError ? "error-text small" : "muted small" }, autoSyncStatus(ctx)),
   );
 }

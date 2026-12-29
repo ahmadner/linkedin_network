@@ -11,6 +11,7 @@ import { effectiveStage, newOpportunity, OPP_STAGE_LABEL, OPP_STAGES, stageRank,
 import type { Contact, Lang, StoredMessage } from "../../core/types";
 import { newTracking } from "../../core/pipeline";
 import type { Column } from "../../io/excel";
+import { canMessage } from "../../core/sendQueue";
 import { textDir } from "../analysis";
 import { confirmDialog } from "../confirm";
 import { ago, avatar, badge, exportLinks, noData, runAi, type Ctx } from "../context";
@@ -214,7 +215,7 @@ function composer(ctx: Ctx, m: Model, b: Brief, rerender: () => void): HTMLEleme
     h("div", { class: "row tight wrap" },
       h("button", { type: "button", class: "secondary small", onclick: () => void write() }, icon("spark"), saved?.draftModel ? "اكتبها من جديد" : "اكتبها بالذكاء الاصطناعي"),
       copy,
-      b.person.slug ? h("button", { type: "button", class: "secondary small", onclick: queue }, icon("send"), "أرسلها من الإضافة") : null,
+      canMessage(b.person) ? h("button", { type: "button", class: "secondary small", onclick: queue }, icon("send"), "أرسلها من الإضافة") : null,
       thread ? external(thread, "افتح المحادثة") : profile ? external(profile, "افتح البروفايل") : null,
       h("button", { type: "button", class: "small", onclick: sent }, icon("check"), "بعتتها"),
     ),

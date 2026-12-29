@@ -2,7 +2,7 @@ import type { OutboxDraft, OutboxItem, OutboxKind, OutboxResponse } from "../../
 import { conversationIndex } from "../../core/conversations";
 import { profileLink, threadUrl } from "../../core/links";
 import { INVITE_NOTE_LIMIT, MAX_BATCH, newCandidates, peopleSearchUrl, personalize, sentTracking } from "../../core/outreach";
-import { candidateId, emptyQueue, invitedKeys, MAX_CANDIDATES, parseQueue, unsentDrafts, type InviteDraft, type MessageDraft, type SendQueue } from "../../core/sendQueue";
+import { candidateId, canMessage, emptyQueue, invitedKeys, MAX_CANDIDATES, parseQueue, recipientOf, unsentDrafts, type InviteDraft, type MessageDraft, type SendQueue } from "../../core/sendQueue";
 import type { Contact, Tracking } from "../../core/types";
 import { outboxCancel, outboxStart, outboxStatus, searchCandidates } from "../../linkedin/bridge";
 import { ago, avatar, badge, linkedinLinks, type Ctx } from "../context";
@@ -60,8 +60,8 @@ export async function clearQueue(): Promise<void> {
 export function queueMessages(ctx: Ctx, items: Array<{ contact: Contact; text: string }>): void {
   let added = 0;
   for (const { contact, text } of items) {
-    if (!contact.slug || !text.trim()) continue;
-    const draft = { key: contact.id, slug: contact.slug, name: contact.fullName, text: text.trim() };
+    if (!canMessage(contact) || !text.trim()) continue;
+    const draft = { key: contact.id, ...recipientOf(contact), name: contact.fullName, text: text.trim() };
     const index = view.messages.findIndex((d) => d.key === draft.key);
     if (index >= 0) {
       view.messages[index] = draft;
@@ -260,7 +260,7 @@ function messageRow(ctx: Ctx, d: MessageDraft, rerender: () => void): HTMLElemen
   });
   const copyOpen = async (): Promise<void> => {
     if (!(await copyText(d.text))) ctx.toast("ما قدرت أنسخ الرسالة. انسخها بإيدك.", "error");
-    const target = (contact && threadUrl(conversationIndex(ctx.store.state.dataset).of(contact))) || profileLink(`https://www.linkedin.com/in/${d.slug}`);
+    const target = (contact && threadUrl(conversationIndex(ctx.store.state.dataset).of(contact))) || profileLink(`https://www.linkedin.com/in/${candidateId(d)}`);
     if (target) window.open(target, "_blank", "noopener,noreferrer");
   };
   const remove = (): void => {
@@ -285,7 +285,7 @@ function messagesCard(ctx: Ctx, rerender: () => void): HTMLElement {
   const ready = view.extension === "ready";
   const left = remaining("message");
   const send = (): void => {
-    const items = view.messages.filter((d) => d.text.trim()).map((d): OutboxDraft => ({ key: d.key, kind: "message", slug: d.slug, memberId: "", name: d.name, text: d.text }));
+    const items = view.messages.filter((d) => d.text.trim()).map((d): OutboxDraft => ({ key: d.key, kind: "message", slug: d.slug, memberId: d.memberId, name: d.name, text: d.text }));
     void start(ctx, rerender, "message", items);
   };
   return h("section", { class: "card" },

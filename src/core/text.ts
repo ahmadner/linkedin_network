@@ -262,11 +262,17 @@ export function cleanEmail(email: string): { email: string; valid: boolean } {
 }
 
 const MEMBER_ID_SLUG = /^acoa[a-z0-9_-]{10,}$/i;
+const MEMBER_ID = /^ACoA[A-Za-z0-9_-]{10,}$/;
 const PLAIN_SLUG = /^[a-z0-9\-._]+$/i;
 
 export function connectionSlug(id: string): string {
   const raw = (id || "").trim();
   return MEMBER_ID_SLUG.test(raw) ? raw : canonicalSlug(raw);
+}
+
+export function memberIdFrom(url: string): string {
+  const id = PROFILE_RE.exec(url || "")?.[1] ?? "";
+  return MEMBER_ID.test(id) ? id : "";
 }
 
 export function profileKey(url: string): string {
