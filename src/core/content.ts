@@ -1,3 +1,4 @@
+import { localDay } from "./dates";
 import { asNumber, asRecord, asString, asStringList } from "./profile";
 
 export type PostOrigin = "export" | "manual" | "sync";
@@ -180,17 +181,6 @@ const MAX_DRAFT_CHARS = 120_000;
 
 export function dayKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-export function localDay(at: string): string {
-  const d = new Date(at);
-  return at.length <= 10 || Number.isNaN(d.getTime()) ? at.slice(0, 10) : dayKey(d);
-}
-
-export function localStamp(at: string): string {
-  const d = new Date(at);
-  if (at.length <= 10 || Number.isNaN(d.getTime())) return at.slice(0, 16).replace("T", " ");
-  return `${dayKey(d)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 export function clip(text: string, max: number): string {

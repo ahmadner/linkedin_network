@@ -1,11 +1,10 @@
 import "./styles.css";
+import { localStamp } from "./core/dates";
 import { replyBacklog } from "./core/insights";
-import { loadStoredState } from "./io/db";
-import { reviveState } from "./io/state";
+import { afterPress } from "./ui/afterPress";
 import { startAutoSync } from "./ui/autoSync";
 import { createBusy, createToaster, lastDataAt, type Ctx, type ViewId } from "./ui/context";
-import { fmtDateTime, fmtNumber, fromUser, h, isEditing, replace, ViewHost, whenIdle } from "./ui/dom";
-import { errorText } from "./ui/errors";
+import { fmtNumber, fromUser, h, isEditing, replace, ViewHost, whenIdle } from "./ui/dom";
 import { icon, type IconName } from "./ui/icons";
 import { Store } from "./ui/store";
 import { applyTheme, themeToggle } from "./ui/theme";
@@ -62,6 +61,8 @@ const GROUPS: Array<[string, Page[]]> = [
 
 const PAGES = GROUPS.flatMap(([, pages]) => pages);
 
+const LEAVE_EVENTS = new Set(["change", "blur", "focusout"]);
+
 const QUICK: ViewId[] = ["home", "contacts", "outreach", "content"];
 
 function isView(value: string): value is ViewId {
@@ -69,36 +70,42 @@ function isView(value: string): value is ViewId {
 }
 
 function syncLabel(store: Store): string {
+  if (store.loadError) return store.loadError;
   if (store.saveError) return `الحفظ التلقائي فشل. ${store.saveError}`;
   const { sync, importMeta } = store.state.dataset;
   const at = lastDataAt(store.state.dataset);
   if (!at) return "ما في بيانات لسا";
-  return `${at === importMeta.exportImportedAt && at !== sync.lastSyncAt ? "آخر Export" : "آخر مزامنة"}: ${fmtDateTime(at)}`;
+  return `${at === importMeta.exportImportedAt && at !== sync.lastSyncAt ? "آخر Export" : "آخر مزامنة"}: ${localStamp(at)}`;
 }
 
-function loadFailed(error: unknown): HTMLElement {
+function loadFailed(reason: string, onContinue: () => void): HTMLElement {
   return h("main", { class: "boot-error" }, h("section", { class: "card empty", role: "alert" },
     h("h1", {}, "ما قدرت أفتح بياناتك المحفوظة"),
-    h("p", {}, errorText(error)),
+    h("p", {}, reason),
     h("p", { class: "muted" }, "بياناتك ما انمسحت وما تغيّرت. سكّر الصفحات الثانية من الأداة وجرّب مرة ثانية، وإذا ضلت المشكلة سكّر المتصفح وافتحه من جديد."),
-    h("button", { type: "button", onclick: () => location.reload() }, "جرّب مرة ثانية"),
+    h("div", { class: "row" },
+      h("button", { type: "button", onclick: () => location.reload() }, "جرّب مرة ثانية"),
+      h("button", { type: "button", class: "secondary", onclick: onContinue }, "افتح الأداة وارفع ملف حفظ"),
+    ),
   ));
 }
 
 async function boot(): Promise<void> {
   const root = document.getElementById("app");
   if (!root) return;
-  let initial;
-  try {
-    initial = reviveState(await loadStoredState());
-  } catch (error) {
-    root.replaceChildren(loadFailed(error));
-    return;
-  }
-  const store = new Store(initial ?? undefined);
+  const store = await Store.open();
+  if (store.loadError) root.replaceChildren(loadFailed(store.loadError, () => start(root, store)));
+  else start(root, store);
+}
+
+function start(root: HTMLElement, store: Store): void {
   const overlays = h("div", { class: "overlays" });
   const toasts = h("div", { class: "toasts", "aria-live": "polite" });
   const toast = createToaster(toasts);
+  store.onSaveError = (text) => {
+    status.textContent = syncLabel(store);
+    toast(`الحفظ التلقائي فشل. ${text}`, "error");
+  };
   const nav = h("nav", { class: "nav", id: "all-sections", "aria-label": "الأقسام" });
   const quick = h("nav", { class: "bottom-nav", "aria-label": "التنقل السريع" });
   let menuOpen = false;
@@ -121,6 +128,7 @@ async function boot(): Promise<void> {
   let rendering = false;
   let renderAgain = false;
   let refreshWaiting = false;
+  let renderQueued = false;
   history.replaceState(null, "", `#${current}`);
 
   function open(view: ViewId): void {
@@ -171,14 +179,14 @@ async function boot(): Promise<void> {
     );
   }
 
-  function render(): void {
+  function render(byUser = fromUser()): void {
     if (rendering) {
       renderAgain = true;
       return;
     }
     rendering = true;
     try {
-      const keepTyped = shown === current && !fromUser();
+      const keepTyped = shown === current && !byUser;
       if (!keepTyped) host.commit();
       do {
         renderAgain = false;
@@ -246,7 +254,15 @@ async function boot(): Promise<void> {
     window.scrollTo({ top: scrollY });
   }
 
-  store.subscribe(render);
+  store.subscribe(() => {
+    if (rendering || !LEAVE_EVENTS.has(window.event?.type ?? "")) return render();
+    if (renderQueued) return;
+    renderQueued = true;
+    afterPress(() => {
+      renderQueued = false;
+      render(true);
+    });
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menuOpen) setMenu(false);
   });

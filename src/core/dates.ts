@@ -68,6 +68,16 @@ export function localDay(at: string): string {
   return iso(d.getFullYear(), d.getMonth() + 1, d.getDate()) ?? at.slice(0, 10);
 }
 
+export function localTime(at: string): string {
+  const d = new Date(at);
+  if (at.length <= 10 || Number.isNaN(d.getTime())) return at.slice(11, 16);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function localStamp(at: string): string {
+  return [localDay(at), localTime(at)].filter(Boolean).join(" ");
+}
+
 export function daysBetween(from: string, to: string): number {
   return Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS);
 }

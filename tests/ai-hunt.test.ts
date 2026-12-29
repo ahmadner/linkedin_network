@@ -15,7 +15,7 @@ import { Store } from "../src/ui/store";
 import { renderAi } from "../src/ui/views/ai";
 import { sampleFiles } from "./helpers";
 
-vi.mock("../src/io/db", () => ({ saveStoredState: vi.fn(async () => undefined) }));
+vi.mock("../src/io/db", async (original) => ({ ...(await original<typeof import("../src/io/db")>()), saveStoredParts: vi.fn(async () => undefined) }));
 vi.mock("../src/io/images", () => ({
   base64Blob: () => new Blob(["x"]),
   prepareImage: async (blob: Blob) => ({ blob, width: 10, height: 10 }),

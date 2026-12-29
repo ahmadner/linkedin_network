@@ -4,7 +4,7 @@ import { asRecord, asString, asStringList } from "../core/profile";
 import { TEMPLATE_PURPOSE, type TemplateExtra, type TemplateId } from "../core/templates";
 import type { CompanyPlay, Dormant, Gap, Signal } from "../core/opportunities";
 import { PLAY_PURPOSE, type PlayBrief } from "../core/plays";
-import { STAGES, TONES } from "../core/conversation";
+import { ANALYZED_MESSAGES, STAGES, TONES } from "../core/conversation";
 import type { AiClassification, AiMessage, AiSuggestions, AiTemplate, CompanyRow, Contact, ConversationAnalysis, ConversationStage, ConversationTone, MessageSet, Profile, StoredMessage } from "../core/types";
 import { chatJson, type AiConfig } from "./openai";
 
@@ -171,7 +171,7 @@ export async function analyzeConversation(contact: ConversationPartner, profile:
     goal: profile.targeting.goal,
     me: myFacts(profile),
     them: { first_name: contact.greetingName, role: roleOf(contact), company: contact.companyClean },
-    conversation: history.slice(-20).map((m) => ({ from: m.outgoing ? "me" : "them", date: m.at.slice(0, 10), text: hidePrivate(m.content).slice(0, 600) })),
+    conversation: history.slice(-ANALYZED_MESSAGES).map((m) => ({ from: m.outgoing ? "me" : "them", date: m.at.slice(0, 10), text: hidePrivate(m.content).slice(0, 600) })),
   };
   const { data, model } = await chatJson(cfg, ANALYZE_SYSTEM, JSON.stringify(input));
   const raw = asRecord(data);

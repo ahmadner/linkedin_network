@@ -21,7 +21,7 @@ function profile(patch: Partial<Profile["me"]> = {}): Profile {
 
 function person(id: string, patch: Partial<Omit<Contact, "history" | "tracking">> & { history?: Partial<ContactHistory>; tracking?: Partial<Tracking> } = {}): Contact {
   return {
-    id, idx: 0, fullName: id, greetingName: id, slug: id, companyClean: "Acme", companyKey: "", industry: "Unknown", positionPrimary: "Recruiter", positionClean: "Recruiter",
+    id, idx: 0, fullName: id, greetingName: id, slug: id, companyClean: "Acme", companyKey: "", companyKeys: [], industry: "Unknown", positionPrimary: "Recruiter", positionClean: "Recruiter",
     function: "HR & Recruiting", bucket: "A", score: 50, isRecruiter: false, isDecisionMaker: false, daysSinceContact: null, connectedDate: null, contactedBefore: false, mode: "cold", archetypeLabel: "",
     ...patch,
     history: { ...emptyHistory(), ...patch.history },

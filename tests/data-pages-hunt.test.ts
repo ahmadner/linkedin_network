@@ -58,7 +58,7 @@ afterEach(() => {
 
 describe("local time", () => {
   it("shows stored UTC times in the time zone of the user", async () => {
-    const { localDay, localStamp, localTime } = await import("../src/ui/localTime");
+    const { localDay, localStamp, localTime } = await import("../src/core/dates");
     expect(localStamp("2026-12-20T22:30:00.000Z")).toBe("2026-12-21 01:30");
     expect(localTime("2026-12-20T22:30:00Z")).toBe("01:30");
     expect(localDay("2026-12-20")).toBe("2026-12-20");

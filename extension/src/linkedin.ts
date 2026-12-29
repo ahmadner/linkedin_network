@@ -405,7 +405,7 @@ export function inviteRequest(recipientId: string, note: string): WriteRequest {
 }
 
 export const MEMBER_ID = /^ACoA[A-Za-z0-9_-]{10,}$/;
-export const VANITY_SLUG = /^[a-z0-9\-._%]{2,100}$/;
+export const VANITY_SLUG = /^[a-z0-9\-._%]{2,600}$/;
 
 export function candidateFrom(raw: { id: string; name: string; headline: string; degree: string }): Candidate | null {
   const id = raw.id.trim();

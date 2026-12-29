@@ -53,6 +53,7 @@ beforeEach(() => {
         set: async (values: Record<string, unknown>) => Object.entries(values).forEach(([k, v]) => storage.set(k, structuredClone(v))),
         remove: async (key: string) => void storage.delete(key),
       },
+      session: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
     },
     alarms: { create: async () => undefined, clear: async () => true },
     tabs: { query: async () => [{ id: 1, status: "complete", url: "https://www.linkedin.com/feed/" }], remove: async () => undefined },

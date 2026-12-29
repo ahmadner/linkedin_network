@@ -15,6 +15,7 @@ const MAX_RETRIES = 3;
 const REQUEST_TIMEOUT_MS = 60_000;
 const PAUSE_STEP_MS = 5000;
 const TAB_KEY = "tab:";
+const SIGNED_OUT = "Not signed in to LinkedIn in this browser (or the session expired). Sign in and try again.";
 
 async function pause(ms: number, stop?: () => boolean): Promise<void> {
   for (let left = ms; left > 0 && !stop?.(); left -= PAUSE_STEP_MS) {
@@ -133,11 +134,12 @@ export async function pageRequest(tabId: number, url: string, options: RequestOp
     if (result.status === 999 || result.url.includes("/checkpoint/") || result.url.includes("/authwall")) {
       throw new ChallengeError("LinkedIn asked for a security check. Open linkedin.com, finish the check, and wait a day before sending again.");
     }
+    if (/^https:\/\/www\.linkedin\.com\/(?:uas\/)?login\b/.test(result.url)) throw new AuthError(SIGNED_OUT);
     if (result.status >= 200 && result.status < 300) {
       if (method === "GET" && result.body === null) throw new Error(`LinkedIn answered ${result.status} without data for ${url.split("?")[0]}`);
       return result.body;
     }
-    if (result.status === 401 || result.status === 403) throw new AuthError("Not signed in to LinkedIn in this browser (or the session expired). Sign in and try again.");
+    if (result.status === 401 || result.status === 403) throw new AuthError(SIGNED_OUT);
     if ((result.status === 429 || result.status >= 500) && canRetry && attempt < MAX_RETRIES) {
       await pause(30_000 * (attempt + 1), options.stop);
       continue;

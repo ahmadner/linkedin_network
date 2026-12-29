@@ -3,13 +3,14 @@ import {
   type PlanItem, type SeriesPlan,
 } from "../../ai/content";
 import {
-  clip, contentStats, dayKey, draftPosts, draftTitle, DRAFT_STATUSES, FORMAT_LABEL, hasArabic, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, isBlankDraft, LANG_LABEL, localDay, MAX_IMAGE_COUNT, newDraft, newId, normalizeHashtag, POST_FORMATS, searchFold, STATUS_LABEL, WEEKDAYS_AR,
+  clip, contentStats, dayKey, draftPosts, draftTitle, DRAFT_STATUSES, FORMAT_LABEL, hasArabic, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, isBlankDraft, LANG_LABEL, MAX_IMAGE_COUNT, newDraft, newId, normalizeHashtag, POST_FORMATS, searchFold, STATUS_LABEL, WEEKDAYS_AR,
   type ContentIdea, type ContentLang, type Draft, type DraftStatus, type ImageAspect, type ImageQuality, type Post, type PostFormat, type PostMetrics,
 } from "../../core/content";
+import { localDay, todayIso } from "../../core/dates";
 import { barFill, columnChart } from "../charts";
 import { ago, badge, card, emptyState, kpi, runAi, type Ctx } from "../context";
 import { confirmDialog } from "../confirm";
-import { addDraft, autopilot, findDraft, ideaDraft, nextDates, removeDraft, saveSeries, seriesDrafts, seriesLabel, takenDates, todayIso, writeDraft, writeIdeas, writeSeries, type BatchResult } from "../drafts";
+import { addDraft, autopilot, findDraft, ideaDraft, nextDates, removeDraft, saveSeries, seriesDrafts, seriesLabel, takenDates, writeDraft, writeIdeas, writeSeries, type BatchResult } from "../drafts";
 import { field, fmtNumber, h, numberInput, select, tabList, tabPanel, textArea, textInput } from "../dom";
 import { icon } from "../icons";
 import { dateInput, emitSoon, imageThumb, renderEditor } from "./editor";

@@ -1,12 +1,12 @@
 import { getApiKey } from "../../ai/key";
 import { conversationIndex } from "../../core/conversations";
-import { todayIso } from "../../core/dates";
+import { localStamp, todayIso } from "../../core/dates";
 import { AGE_BANDS, buildInsights, FUNNEL_BENCHMARK, type AgeBand, type Bottleneck, type FunnelStageKey, type Insights, type Step } from "../../core/insights";
 import { GAP_KIND_LABEL, GAP_LEVEL_LABEL, type Gap } from "../../core/opportunities";
 import type { Contact } from "../../core/types";
 import { barFill, columnChart, lineChart } from "../charts";
 import { ago, avatar, badge, lastDataAt, linkedinLinks, type Ctx } from "../context";
-import { fmtDateTime, fmtNumber, h } from "../dom";
+import { fmtNumber, h } from "../dom";
 import { icon, type IconName } from "../icons";
 import { openContact, showContacts, type Preset } from "./contacts";
 
@@ -198,12 +198,7 @@ function chartCard(title: string, takeaway: string, body: HTMLElement, className
 }
 
 function activityCard(i: Insights): HTMLElement {
-  const recent = i.weeks.slice(-RECENT_WEEKS);
-  const before = i.weeks.slice(-RECENT_WEEKS * 2, -RECENT_WEEKS);
-  const sum = (list: typeof i.weeks, key: "messaged" | "heard"): number => list.reduce((s, w) => s + w[key], 0);
-  const now = sum(recent, "messaged");
-  const then = sum(before, "messaged");
-  const heard = sum(recent, "heard");
+  const { messaged: now, heard, previousMessaged: then } = i.activity;
   const trend = then === 0 ? (now > 0 ? "بعد ما كنت واقف قبلها" : "") : now === then ? "نفس الـ 4 اللي قبلهم" : `${Math.abs(percent(now - then, then))}% ${now > then ? "أكثر" : "أقل"} من الـ 4 اللي قبلهم`;
   const takeaway = now === 0 && heard === 0
     ? "ما في رسائل بآخر 4 أسابيع. ابدأ مع 3 لـ 5 أشخاص من أهم ناسك هالأسبوع."
@@ -386,7 +381,7 @@ export function renderHome(ctx: Ctx): HTMLElement {
     drafts: state.content.drafts,
     postsPerWeek: state.content.settings.postsPerWeek,
     profile: state.profile,
-    dataAt: fmtDateTime(lastDataAt(state.dataset)),
+    dataAt: localStamp(lastDataAt(state.dataset)),
     today: todayIso(),
     analyses: state.ai.analyses,
     inbox: state.inbox,

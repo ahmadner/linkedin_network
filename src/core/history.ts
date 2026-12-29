@@ -48,7 +48,7 @@ function apply(h: ContactHistory, e: AppliedEvent, afterSameDay = true): void {
 }
 
 export function awaitingMe(c: Pick<Contact, "history" | "tracking">): boolean {
-  return c.history.lastDirection === "them -> me" && c.tracking.status !== "Closed - no fit";
+  return c.history.lastDirection === "them -> me" && c.history.sentByMe + c.history.received > 0 && c.tracking.status !== "Closed - no fit";
 }
 
 export const SENT_STATUSES = new Set(["Note sent", "Message sent", "Follow-up sent", "Replied", "Meeting booked", "Referred"]);

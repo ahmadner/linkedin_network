@@ -67,11 +67,21 @@ export class Store {
           inbox: this.current.inbox,
           aiMessages: this.current.ai.messages,
           aiClassifications: this.current.ai.classifications,
+          savedIds: this.savedIds(),
           today,
         }),
       };
     }
     return this.cached.analysis;
+  }
+
+  private savedIds(): string[] {
+    const { ai, opportunities } = this.current;
+    return [
+      ...Object.keys(ai.analyses),
+      ...Object.keys(ai.templates).map((key) => key.slice(0, key.lastIndexOf("|"))),
+      ...Object.values(opportunities).flatMap((o) => [o.contactId, o.targetId]).filter(Boolean),
+    ];
   }
 
   get hasData(): boolean {

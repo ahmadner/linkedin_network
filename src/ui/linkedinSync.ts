@@ -1,6 +1,6 @@
 import type { JobStatus, SyncOptions } from "../../extension/src/protocol";
 import { knownCompanies, mergeSync, needsCompanies, needsHistory, type SyncPayload } from "../core/dataset";
-import { cleanProfileUrl, connectionSlug } from "../core/text";
+import { profileKey } from "../core/text";
 import type { RawConnection, SyncState } from "../core/types";
 import { cancelSync, clearExtensionData, collectResult, detectExtension, startSync, supportsCompanies, supportsHistory, syncStatus } from "../linkedin/bridge";
 import { afterPress } from "./afterPress";
@@ -85,8 +85,8 @@ function repaintWhenIdle(rerender: () => void): void {
   }));
 }
 
-function knownSlugs(connections: RawConnection[]): Set<string> {
-  return new Set(connections.map((c) => cleanProfileUrl(c.profileUrl).slug || connectionSlug(c.profileUrl.slice(c.profileUrl.lastIndexOf("/") + 1))).filter(Boolean));
+function knownPeople(connections: RawConnection[]): Set<string> {
+  return new Set(connections.map((c) => profileKey(c.profileUrl)).filter(Boolean));
 }
 
 function missesData(since: JobStatus["since"], sync: SyncState): boolean {
@@ -119,7 +119,7 @@ async function finishSync(ctx: Ctx, job: JobStatus): Promise<void> {
     let people = 0;
     let messages = 0;
     ctx.store.update((s) => {
-      const known = knownSlugs(s.dataset.connections);
+      const known = knownPeople(s.dataset.connections);
       const before = s.dataset.messages.length;
       s.dataset = mergeSync(s.dataset, payload);
       if (linkedinSync.history && job.options.messages && !job.since.newestMessageAt) {
@@ -130,7 +130,7 @@ async function finishSync(ctx: Ctx, job: JobStatus): Promise<void> {
         s.dataset.sync.companiesTriedAt = payload.collectedAt;
         if (job.companies) s.dataset.sync.companiesAt = payload.collectedAt;
       }
-      people = payload.connections.filter((c) => !known.has(c.slug)).length;
+      people = payload.connections.filter((c) => !known.has(profileKey(`https://www.linkedin.com/in/${c.slug}`))).length;
       messages = s.dataset.messages.length - before;
     }, { emit: false });
     await clearExtensionData().catch(() => undefined);
@@ -143,7 +143,7 @@ async function finishSync(ctx: Ctx, job: JobStatus): Promise<void> {
     }
     emitWhenIdle(ctx);
     ctx.toast(`تمت المزامنة: ${fmtNumber(people)} شخص جديد، ${fmtNumber(payload.connections.length - people)} تحدّثت بياناتهم، ${fmtNumber(messages)} رسالة جديدة`);
-    for (const n of payload.notes) ctx.toast(n);
+    for (const n of payload.notes) ctx.toast(arabicError(n));
   } finally {
     finishing = false;
   }
@@ -274,6 +274,6 @@ export function syncJobLine(job: JobStatus | null): HTMLElement | null {
     h("p", {}, badge(state, job.state === "error" ? "bad" : job.state === "done" ? "good" : ""), " ", PHASE_AR[job.phase] ?? job.phase),
     h("p", { class: "muted" }, `أشخاص: ${fmtNumber(job.counts.connections)} · محادثات: ${fmtNumber(job.counts.conversations)} · رسائل: ${fmtNumber(job.counts.messages)}`),
     job.error ? h("p", { class: "error-text" }, arabicError(job.error)) : null,
-    job.notes.length > 0 ? h("ul", { class: "notes" }, job.notes.map((n) => h("li", {}, n))) : null,
+    job.notes.length > 0 ? h("ul", { class: "notes" }, job.notes.map((n) => h("li", {}, arabicError(n)))) : null,
   );
 }

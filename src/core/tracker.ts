@@ -66,14 +66,14 @@ export function sanitizeOpportunities(value: unknown): Record<string, TrackedOpp
     const r = asRecord(raw);
     const kind = asString(r.kind, 20) as PlayKind;
     const stage = asString(r.stage, 20) as OppStage;
-    const contactId = asString(r.contactId, 300);
+    const contactId = asString(r.contactId, 700);
     const createdAt = asString(r.createdAt, 40);
-    if (id.length > 300 || !PLAY_KINDS.includes(kind) || !OPP_STAGES.includes(stage) || !contactId || !createdAt) continue;
+    if (id.length > 1500 || !PLAY_KINDS.includes(kind) || !OPP_STAGES.includes(stage) || !contactId || !createdAt) continue;
     out[id] = {
       id,
       kind,
       contactId,
-      targetId: asString(r.targetId, 300),
+      targetId: asString(r.targetId, 700),
       company: asString(r.company, 300),
       title: asString(r.title, 500),
       stage,

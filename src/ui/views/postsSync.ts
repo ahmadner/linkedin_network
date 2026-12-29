@@ -1,5 +1,6 @@
 import type { HelloResponse, PostsJob } from "../../../extension/src/protocol";
-import { localStamp, mergeSyncedPosts, postsSince } from "../../core/content";
+import { mergeSyncedPosts, postsSince } from "../../core/content";
+import { localStamp } from "../../core/dates";
 import { cancelPostsSync, collectPosts, detectExtension, postsSyncStatus, startPostsSync, supportsPosts } from "../../linkedin/bridge";
 import { type Ctx } from "../context";
 import { fmtNumber, h, whenIdle } from "../dom";

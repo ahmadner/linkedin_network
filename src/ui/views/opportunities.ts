@@ -1,6 +1,6 @@
 import { generatePlayMessage, suggestNetworkMoves } from "../../ai/features";
 import { conversationIndex } from "../../core/conversations";
-import { daysBetween, todayIso } from "../../core/dates";
+import { daysBetween, localStamp, todayIso } from "../../core/dates";
 import { profileLink, threadUrl } from "../../core/links";
 import {
   companyPlays, dormantContacts, GAP_KIND_LABEL, GAP_LEVEL_LABEL, linkedinCompanySearch, linkedinPeopleSearch, networkGaps, opportunitySignals, PLAY_LABEL,
@@ -16,7 +16,6 @@ import { textDir } from "../analysis";
 import { ago, avatar, badge, exportLinks, noData, runAi, type Ctx } from "../context";
 import { copyText, fmtNumber, h, select } from "../dom";
 import { icon, type IconName } from "../icons";
-import { localStamp } from "../localTime";
 import { openContact } from "./contacts";
 import { openConversation } from "./messages";
 import { queueMessages } from "./outreach";
