@@ -1,6 +1,7 @@
 import { daysBetween } from "./dates";
 import { activeOverride, conversations, sameMoment, type Conversation, type InboxOverride } from "./inbox";
-import { companyKey, personKey } from "./text";
+import { companyIndex } from "./companies";
+import { personKey } from "./text";
 import type { CompanyRow, Contact, ConversationAnalysis, Party, Profile, StoredMessage } from "./types";
 
 export type GapKind = "industry" | "company" | "function";
@@ -203,8 +204,9 @@ export function networkGaps(contacts: Contact[], profile: Profile, today = new D
     });
   };
 
+  const { keyOf } = companyIndex(contacts.flatMap((c) => c.companyAliases));
   for (const company of t.target_companies) {
-    const key = companyKey(company);
+    const key = keyOf(company);
     if (key) push("company", company, byCompany.get(key) ?? [], company);
   }
   for (const industry of t.target_industries) push("industry", industry, byIndustry.get(industry) ?? [], industry.split("&")[0]?.trim() ?? industry);
@@ -262,8 +264,9 @@ function byReach(a: Contact, b: Contact): number {
 
 export function companyPlays(contacts: Contact[], companies: CompanyRow[], profile: Profile): CompanyPlay[] {
   const t = profile.targeting;
-  const targetKeys = new Set(t.target_companies.map(companyKey).filter(Boolean));
-  const excluded = new Set(t.excluded_companies.map(companyKey).filter(Boolean));
+  const { keyOf } = companyIndex(contacts.flatMap((c) => c.companyAliases));
+  const targetKeys = new Set(t.target_companies.map(keyOf).filter(Boolean));
+  const excluded = new Set(t.excluded_companies.map(keyOf).filter(Boolean));
   const industries = new Set(t.target_industries);
   const functions = new Set(t.target_functions);
   const members = new Map<string, Contact[]>();

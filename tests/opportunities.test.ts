@@ -69,7 +69,7 @@ describe("company plays", () => {
     profile.targeting.target_companies = ["Acme Software"];
     const warm = fake("warm", { companyKey: "acme software", history: { sentByMe: 2, received: 3 }, daysSinceContact: 12 });
     const recruiter = fake("rec", { companyKey: "acme software", isRecruiter: true, score: 70 });
-    const row = { key: "acme software", name: "Acme Software", industry: "Software & IT Services", count: 2, bestScore: 70, avgScore: 50, topSeniority: "", topContact: "", topRole: "", hasRecruiter: true, decisionMakers: 0, functions: "", emails: 0 };
+    const row = { key: "acme software", name: "Acme Software", aliases: [], industry: "Software & IT Services", count: 2, bestScore: 70, avgScore: 50, topSeniority: "", topContact: "", topRole: "", hasRecruiter: true, decisionMakers: 0, functions: "", emails: 0 };
     const [play] = companyPlays([warm, recruiter], [row], profile);
     expect(play!.kind).toBe("intro");
     expect(play!.person.id).toBe("warm");
@@ -82,7 +82,7 @@ describe("company plays", () => {
 
 function fake(id: string, patch: Partial<Omit<Contact, "history">> & { history?: Partial<ContactHistory> } = {}): Contact {
   return {
-    id, idx: 0, fullName: id, greetingName: id, slug: id, profileUrl: "", companyClean: "Acme Software", companyKey: "", companyKeys: [], industry: "Software & IT Services",
+    id, idx: 0, fullName: id, greetingName: id, slug: id, profileUrl: "", companyClean: "Acme Software", companyKey: "", companyKeys: [], companyAliases: [], industry: "Software & IT Services",
     positionPrimary: "", positionClean: "", function: "Engineering & Software", bucket: "B", score: 50, isRecruiter: false, isDecisionMaker: false,
     daysSinceContact: null, connectedDate: null, contactedBefore: false, mode: "cold", archetypeLabel: "",
     ...patch,

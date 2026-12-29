@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobStatus } from "../extension/src/protocol";
 import { emptyDataset, type SyncPayload } from "../src/core/dataset";
-import { buildConversations } from "../src/core/inbox";
+import { buildConversations, type Conversation } from "../src/core/inbox";
+import { conversationMatches, searchTerms } from "../src/core/search";
 import type { Contact, Party, RawConnection, StoredMessage } from "../src/core/types";
 import type { Ctx } from "../src/ui/context";
 
@@ -84,12 +85,12 @@ describe("contacts list", () => {
 
 describe("messages page", () => {
   it("finds names whatever the hamza, and still finds plain text", async () => {
-    const { conversationMatches } = await import("../src/ui/views/messages");
+    const found = (conv: Conversation, query: string): boolean => conversationMatches(conv, searchTerms(query));
     const [conv] = buildConversations([message("1", "a", { name: "أحمد حدّاد", slug: "" }, "Hello THERE")]);
-    expect(conversationMatches(conv!, "احمد حداد")).toBe(true);
-    expect(conversationMatches(conv!, "hello there")).toBe(true);
-    expect(conversationMatches(conv!, "سارة")).toBe(false);
-    expect(conversationMatches(conv!, "🎉")).toBe(false);
+    expect(found(conv!, "احمد حداد")).toBe(true);
+    expect(found(conv!, "hello there")).toBe(true);
+    expect(found(conv!, "سارة")).toBe(false);
+    expect(found(conv!, "🎉")).toBe(false);
   });
 
   it("does not link a stranger's conversation to a contact with the same name", async () => {
