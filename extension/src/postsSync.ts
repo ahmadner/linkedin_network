@@ -1,4 +1,4 @@
-import { parseMe, VOYAGER } from "./linkedin";
+import { encodeUrn, graphqlFailed, parseMe, replaceVariable, VOYAGER } from "./linkedin";
 import { findPostsGraphqlUrl, graphqlPostsUrl, parsePosts, POSTS_PAGE, restPostsUrl, type PostsPage } from "./posts";
 import type { PostsJob } from "./protocol";
 import { clearPosts, count, loadPostsJob, putPosts, savePostsJob } from "./store";
@@ -41,9 +41,12 @@ function newJob(since: string): PostsJob {
   };
 }
 
-async function graphqlTemplate(job: PostsJob): Promise<string> {
-  const stored = (await chrome.storage.local.get("postsQuery")).postsQuery as string | undefined;
-  if (stored) return stored;
+async function storedTemplate(): Promise<string> {
+  return ((await chrome.storage.local.get("postsQuery")).postsQuery as string | undefined) ?? "";
+}
+
+async function freshTemplate(job: PostsJob): Promise<string> {
+  await chrome.storage.local.remove("postsQuery");
   const tabId = await openTab(`https://www.linkedin.com/in/${encodeURIComponent(job.owner.slug)}/recent-activity/all/`, "posts");
   await sleep(4000);
   const url = findPostsGraphqlUrl(await resourceUrls(tabId));
@@ -52,7 +55,7 @@ async function graphqlTemplate(job: PostsJob): Promise<string> {
 }
 
 async function fetchPage(job: PostsJob, tabId: number): Promise<PostsPage> {
-  const fetchUrl = (url: string): Promise<unknown> => pageRequest(tabId, url, { stop: () => cancelRequested });
+  const fetchUrl = (url: string): Promise<unknown> => pageRequest(tabId, url, { stop: () => cancelRequested, owner: "posts" });
   if (job.source !== "graphql") {
     try {
       const page = parsePosts(await fetchUrl(restPostsUrl(job.owner.memberId, job.cursor.start, job.cursor.token)), job.owner.memberId);
@@ -66,14 +69,22 @@ async function fetchPage(job: PostsJob, tabId: number): Promise<PostsPage> {
     job.source = "graphql";
     job.cursor = { start: 0, token: "" };
   }
-  const template = await graphqlTemplate(job);
-  if (!template) throw new Error("LinkedIn did not load your activity page, so posts could not be read. Open your profile's Activity page once in this browser, then try again.");
-  try {
-    return parsePosts(await fetchUrl(graphqlPostsUrl(template, job.cursor.start, job.cursor.token)), job.owner.memberId);
-  } catch (error) {
-    await chrome.storage.local.remove("postsQuery");
-    throw error;
+  const readWith = async (template: string): Promise<PostsPage> => {
+    if (!template) throw new Error("LinkedIn did not load your activity page, so posts could not be read. Open your profile's Activity page once in this browser, then try again.");
+    const own = replaceVariable(template, "profileUrn", encodeUrn(`urn:li:fsd_profile:${job.owner.memberId}`));
+    const body = await fetchUrl(graphqlPostsUrl(own, job.cursor.start, job.cursor.token));
+    if (graphqlFailed(body)) throw new Error("LinkedIn did not accept the posts request");
+    return parsePosts(body, job.owner.memberId);
+  };
+  const stored = await storedTemplate();
+  if (stored) {
+    try {
+      return await readWith(stored);
+    } catch (error) {
+      if (isFatal(error)) throw error;
+    }
   }
+  return readWith(await freshTemplate(job));
 }
 
 async function collect(job: PostsJob, tabId: number): Promise<void> {
@@ -107,7 +118,7 @@ export async function runPostsJob(): Promise<void> {
   try {
     const tabId = await linkedinTab(FEED_URL, "posts");
     if (!job.owner.memberId) {
-      job.owner = parseMe(await pageRequest(tabId, `${VOYAGER}/me`, { stop: () => cancelRequested }));
+      job.owner = parseMe(await pageRequest(tabId, `${VOYAGER}/me`, { stop: () => cancelRequested, owner: "posts" }));
       if (!job.owner.memberId) throw new Error("Could not read your LinkedIn member id. Open linkedin.com once, then try again.");
       await save(job);
     }
