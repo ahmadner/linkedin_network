@@ -3,6 +3,7 @@ import { daysBetween, localDay, shiftDay } from "./dates";
 import { awaitingMe, REPLIED_STATUSES, SENT_STATUSES } from "./history";
 import { conversations, partyKey } from "./inbox";
 import type { InboxOverride } from "./inbox";
+import type { TrackedOpportunity } from "./tracker";
 import { followUpDue, networkGaps, opportunitySignals, suggestPeople, worthStarting, type Gap, type PersonSuggestion } from "./opportunities";
 import type { Contact, ConversationAnalysis, Profile, StoredMessage } from "./types";
 
@@ -37,6 +38,7 @@ export interface InsightInput {
   today: string;
   analyses?: Record<string, ConversationAnalysis>;
   inbox?: Record<string, InboxOverride>;
+  opportunities?: Record<string, TrackedOpportunity>;
 }
 
 export interface WeekPoint {
@@ -461,7 +463,7 @@ export function nextSteps(i: Omit<Insights, "steps">, profile: Profile): Step[] 
 }
 
 export function buildInsights(input: InsightInput): Insights {
-  const { contacts, messages, posts, drafts, postsPerWeek, profile, dataAt, today, analyses = {}, inbox = {} } = input;
+  const { contacts, messages, posts, drafts, postsPerWeek, profile, dataAt, today, analyses = {}, inbox = {}, opportunities = {} } = input;
   const published = publishedPosts(posts, drafts);
   const suggest = (test: (c: Contact) => boolean): Suggested => {
     const people = contacts.filter(test);
@@ -479,7 +481,7 @@ export function buildInsights(input: InsightInput): Insights {
     coverage: targetCoverage(contacts, profile, today),
     followUps: suggest(followUpDue),
     starts: suggest(worthStarting),
-    opportunities: opportunitySignals({ contacts, messages, analyses, inbox, today }).length,
+    opportunities: opportunitySignals({ contacts, messages, analyses, inbox, opportunities, today }).length,
     dataAgeDays: dataAt ? Math.max(0, daysBetween(localDay(dataAt), today)) : null,
   };
   return { ...base, steps: nextSteps(base, profile) };
