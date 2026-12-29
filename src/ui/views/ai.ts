@@ -55,6 +55,11 @@ export function renderAi(ctx: Ctx): HTMLElement {
   const model = h("select", {}, options.map(([id, note]) => h("option", { value: id, selected: id === state.ai.model }, note ? `${id}: ${note}` : id)));
   model.addEventListener("change", () => ctx.store.update((s) => (s.ai.model = model.value), { recompute: false, emit: false }));
 
+  remember.addEventListener("change", () => {
+    const saved = getApiKey();
+    if (saved) setApiKey(saved, remember.checked);
+  });
+
   const saveKey = (): boolean => {
     const value = keyInput.value.trim();
     if (value && !looksLikeKey(value)) {

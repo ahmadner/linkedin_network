@@ -21,6 +21,7 @@ import { autoSyncControls } from "../autoSync";
 import { icon } from "../icons";
 import { localDay, localStamp } from "../../core/dates";
 import { detectSync, linkedinSync, runSync, stopSync, syncJobLine, syncRunning } from "../linkedinSync";
+import { clearQueue } from "./outreach";
 
 let includeMessages = true;
 let refreshPhotos = false;
@@ -396,11 +397,12 @@ export function renderData(ctx: Ctx, rerender: () => void): HTMLElement {
     ctx.toast("رجعت كل البيانات من ملف الحفظ");
   };
   const reset = async (): Promise<void> => {
-    if (!(await confirmDialog({ title: "نمسح كل البيانات من هاد المتصفح؟", message: "إذا ما نزّلت ملف حفظ قبل، ما في طريقة ترجّعها.", confirm: "امسح كل شي", danger: true }))) return;
+    if (!(await confirmDialog({ title: "نمسح كل البيانات من هاد المتصفح؟", message: "رح ينمسح كمان مفتاح OpenAI وقائمة الإرسال. إذا ما نزّلت ملف حفظ قبل، ما في طريقة ترجّع البيانات.", confirm: "امسح كل شي", danger: true }))) return;
     if (syncRunning()) await stopSync(ctx, rerender);
     const cleared = await ctx.busy("مسح البيانات…", async () => {
       await clearStoredState();
       setApiKey("", false);
+      await clearQueue();
       forgetAllImageUrls();
       ctx.store.replace(emptyState());
       return ctx.store.flush();
