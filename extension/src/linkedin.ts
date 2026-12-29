@@ -114,7 +114,7 @@ export function photoOf(obj: Obj): string {
   return "";
 }
 
-function profileFrom(obj: Obj | null): { slug: string; firstName: string; lastName: string; headline: string; photo: string } | null {
+function profileFrom(obj: Obj | null): { slug: string; firstName: string; lastName: string; headline: string; photo: string; memberId: string } | null {
   if (!obj) return null;
   const slug = str(obj.publicIdentifier).toLowerCase();
   if (!slug) return null;
@@ -124,6 +124,7 @@ function profileFrom(obj: Obj | null): { slug: string; firstName: string; lastNa
     lastName: textOf(obj.lastName),
     headline: textOf(obj.headline) || textOf(obj.occupation),
     photo: photoOf(obj),
+    memberId: memberIdOf(obj.entityUrn, obj.dashEntityUrn, obj.objectUrn),
   };
 }
 
@@ -141,11 +142,41 @@ export function parseConnections(json: unknown): CollectedConnection[] {
   return [...out.values()];
 }
 
+const MAX_COMPANIES = 10;
+
+export function companiesUrl(memberIds: string[]): string {
+  const ids = memberIds.map((id) => encodeURIComponent(`urn:li:fsd_profile:${id}`)).join(",");
+  return `${VOYAGER}/identity/dash/profiles?ids=List(${ids})&decorationId=com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-93`;
+}
+
+function hasEnded(position: Obj): boolean {
+  return isObj(position.dateRange) && isObj(position.dateRange.end);
+}
+
+export function parseCurrentCompanies(json: unknown): Map<string, string[]> {
+  const g = new Graph(json);
+  const elements = (obj: Obj, name: string): Obj[] => {
+    const collection = g.field(obj, name);
+    return collection ? g.list(collection, "elements") : [];
+  };
+  const out = new Map<string, string[]>();
+  for (const profile of g.all) {
+    const memberId = memberIdOf(profile.entityUrn);
+    if (!memberId || !str(profile.publicIdentifier) || !g.field(profile, "profilePositionGroups")) continue;
+    const names = elements(profile, "profilePositionGroups").flatMap((group) =>
+      elements(group, "profilePositionInPositionGroup")
+        .filter((position) => !hasEnded(position))
+        .map((position) => (textOf(position.companyName) || textOf(group.companyName)).trim()));
+    out.set(memberId, [...new Set(names.filter(Boolean))].slice(0, MAX_COMPANIES));
+  }
+  return out;
+}
+
 export function parseMe(json: unknown): Owner {
   const g = new Graph(json);
   for (const obj of g.all) {
     const p = profileFrom(obj);
-    if (p) return { slug: p.slug, name: `${p.firstName} ${p.lastName}`.trim(), memberId: memberIdOf(obj.entityUrn, obj.dashEntityUrn, obj.objectUrn) };
+    if (p) return { slug: p.slug, name: `${p.firstName} ${p.lastName}`.trim(), memberId: p.memberId };
   }
   return { slug: "", name: "", memberId: "" };
 }

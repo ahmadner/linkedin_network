@@ -1,7 +1,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { parse, stringify } from "yaml";
 import { DEFAULT_MODEL } from "../ai/openai";
-import { emptyDataset, repairMessages, sanitizePhotos } from "../core/dataset";
+import { emptyDataset, MAX_COMPANIES, repairMessages, sanitizePhotos } from "../core/dataset";
 import { emptyContent, sanitizeContent, type ContentState } from "../core/content";
 import { STAGES, TONES } from "../core/conversation";
 import { sanitizeInbox, type InboxOverride } from "../core/inbox";
@@ -140,6 +140,7 @@ function connection(v: unknown): RawConnection {
     origin: origin(r.origin),
     sourceRow: asNumber(r.sourceRow, 0),
     issues: asStringList(r.issues, 20),
+    ...(Array.isArray(r.companies) ? { companies: asStringList(r.companies, MAX_COMPANIES) } : {}),
   };
 }
 
@@ -382,6 +383,8 @@ function sanitizeState(sections: Sections): AppState {
       newestMessageAt: asString(sync.newestMessageAt, 40),
       historyAt: asString(sync.historyAt, 40),
       historyTriedAt: asString(sync.historyTriedAt, 40),
+      companiesAt: asString(sync.companiesAt, 40),
+      companiesTriedAt: asString(sync.companiesTriedAt, 40),
     },
     photos: sanitizePhotos(asRecord(sections.photos)),
   };

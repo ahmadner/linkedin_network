@@ -74,7 +74,7 @@ export function readConnections(text: string): { records: RawConnection[]; heade
       origin: "export", sourceRow: i + 2, issues,
     };
     mapping.forEach((field, idx) => {
-      if (field && field !== "origin" && field !== "sourceRow" && field !== "issues") rec[field] = (values[idx] ?? "").trim();
+      if (field && field !== "origin" && field !== "sourceRow" && field !== "issues" && field !== "companies") rec[field] = (values[idx] ?? "").trim();
     });
     if (!`${rec.firstName} ${rec.lastName}`.trim() && !rec.profileUrl) {
       skipped += 1;

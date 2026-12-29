@@ -85,6 +85,10 @@ export async function page<T>(store: Part, offset: number, limit: number): Promi
   });
 }
 
+export async function allConnections(): Promise<CollectedConnection[]> {
+  return (await tx(STORES.connections, "readonly", (s) => s.getAll() as IDBRequest<CollectedConnection[]>)) ?? [];
+}
+
 export function clearCollected(): Promise<unknown> {
   return Promise.all([
     tx(STORES.connections, "readwrite", (s) => s.clear()),

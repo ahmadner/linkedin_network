@@ -1,4 +1,5 @@
 import type { CompanyRow, Contact } from "../../core/types";
+import { matchesTerms, searchKey, searchTerms } from "../../core/search";
 import { COMPANY_COLUMNS } from "../../io/excel";
 import { avatar, badge, exportLinks, noData, type Ctx } from "../context";
 import { fmtNumber, h, replace } from "../dom";
@@ -24,8 +25,8 @@ export function renderCompanies(ctx: Ctx): HTMLElement {
   const best = bestContacts(ctx.store.analysis.contacts);
   const host = h("div", { class: "view" });
   const draw = (): void => {
-    const q = view.q.toLowerCase();
-    const list = all.filter((r) => (!view.recruiters || r.hasRecruiter) && (!q || r.name.toLowerCase().includes(q) || r.industry.toLowerCase().includes(q)));
+    const terms = searchTerms(view.q);
+    const list = all.filter((r) => (!view.recruiters || r.hasRecruiter) && (terms.length === 0 || matchesTerms(searchKey(`${r.name}\n${r.industry}`), terms)));
     const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
     view.page = Math.min(view.page, pages - 1);
     const entry = (r: CompanyRow): HTMLElement => {

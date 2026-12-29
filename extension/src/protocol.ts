@@ -14,6 +14,8 @@ export interface CollectedConnection {
   headline: string;
   connectedAt: string;
   photo: string;
+  memberId: string;
+  companies?: string[];
 }
 
 export interface CollectedMessage {
@@ -25,9 +27,15 @@ export interface CollectedMessage {
   content: string;
 }
 
+export interface CompaniesRequest {
+  all: boolean;
+  known: string[];
+}
+
 export interface SyncSince {
   newestConnectionAt: string;
   newestMessageAt: string;
+  companies?: CompaniesRequest;
 }
 
 export interface SyncOptions {
@@ -38,7 +46,7 @@ export interface SyncOptions {
 }
 
 export type JobState = "running" | "done" | "error" | "cancelled";
-export type JobPhase = "starting" | "profile" | "connections" | "discovery" | "conversations" | "messages" | "finished";
+export type JobPhase = "starting" | "profile" | "connections" | "companies" | "discovery" | "conversations" | "messages" | "finished";
 
 export interface JobStatus {
   id: string;
@@ -51,8 +59,9 @@ export interface JobStatus {
   options: SyncOptions;
   owner: Owner;
   counts: { connections: number; conversations: number; messages: number };
-  cursor: { connectionsStart: number; conversationsBefore: number; conversationIndex: number };
+  cursor: { connectionsStart: number; conversationsBefore: number; conversationIndex: number; companyIndex?: number };
   history?: boolean;
+  companies?: boolean;
   notes: string[];
   error: string;
 }

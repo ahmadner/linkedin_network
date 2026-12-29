@@ -26,6 +26,7 @@ export const CONNECTION_COLUMNS: Array<Column<Contact>> = [
   ["Email", (c) => c.email, 26],
   ["Email Valid", (c) => yes(c.emailValid), 11],
   ["Company", (c) => c.companyClean, 28],
+  ["Current Companies", (c) => c.companies.join(", "), 34],
   ["Company Key", (c) => c.companyKey, 22],
   ["Industry", (c) => c.industry, 26],
   ["Position (raw)", (c) => c.positionClean, 36],

@@ -4,7 +4,7 @@ import { hasMessageData, HistoryIndex, contactedBefore, logEvents, outreachMode,
 import { ARCHETYPE_LABEL, MessageBuilder, MODE_LABEL, pickArchetype, profileGaps } from "./messages";
 import { prepareTargeting, scoreContact } from "./scoring";
 import { manualDirections, type InboxOverride } from "./inbox";
-import { cleanCompany, cleanEmail, cleanPersonName, cleanPosition, cleanProfileUrl, countryFromSlug, greetingName, nameKey, personKey } from "./text";
+import { cleanCompany, cleanEmail, cleanPersonName, cleanPosition, cleanProfileUrl, countryFromSlug, currentCompany, greetingName, nameKey, personKey } from "./text";
 import type {
   AiClassification, AiMessage, Analysis, CompanyRow, Contact, Dataset, HistoryEvent, LogEntry, Profile, RawConnection, Tracking,
 } from "./types";
@@ -65,6 +65,7 @@ export function dedupe(records: RawConnection[]): { records: Array<{ id: string;
     removed += 1;
     const [keep, drop] = completeness(existing) >= completeness(rec) ? [existing, rec] : [{ ...rec, issues: [...rec.issues] }, existing];
     for (const f of MERGE_FIELDS) if (!keep[f] && drop[f]) keep[f] = drop[f];
+    if (!keep.companies && drop.companies) keep.companies = drop.companies;
     keep.issues = [...new Set([...keep.issues, ...drop.issues, "duplicate_merged"])].filter((i) => !isResolved(i, keep)).sort();
     byKey.set(key, keep);
   }
@@ -86,7 +87,7 @@ export function analyze(input: AnalysisInput): Analysis {
   const staged = records.map(({ id, record }) => {
     const name = cleanPersonName(record.firstName, record.lastName);
     const pos = cleanPosition(record.position);
-    const co = cleanCompany(record.company);
+    const co = currentCompany(record.company, record.companies);
     const email = cleanEmail(record.email);
     const url = cleanProfileUrl(record.profileUrl);
     const ai = input.aiClassifications[id];
@@ -112,7 +113,8 @@ export function analyze(input: AnalysisInput): Analysis {
       email,
       url,
       companyClean,
-      companyRaw: record.company,
+      companyRaw: co.raw,
+      companies: co.names,
       companyKey: co.kind === "company" ? co.key : "",
       seniority: seniority.value,
       rank,
@@ -123,7 +125,7 @@ export function analyze(input: AnalysisInput): Analysis {
       connectedDate,
       aiClassified: seniority.fromAi || func.fromAi || ind.fromAi,
       evidence: `seniority[${seniority.fromAi ? "AI" : sen.evidence}]; function[${func.fromAi ? "AI" : fn.evidence}]; industry[${ind.fromAi ? "AI" : industry.evidence}]`,
-      issues: record.issues,
+      issues: co.raw ? record.issues.filter((i) => i !== "missing_company") : record.issues,
     };
   });
 
@@ -193,6 +195,7 @@ export function analyze(input: AnalysisInput): Analysis {
       emailValid: c.email.valid,
       companyClean: c.companyClean,
       companyRaw: c.companyRaw,
+      companies: c.companies,
       companyKey: c.companyKey,
       industry: c.industry,
       positionClean: c.pos.clean,

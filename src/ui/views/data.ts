@@ -127,6 +127,8 @@ function extensionCard(ctx: Ctx, rerender: () => void): HTMLElement {
     h("p", {}, installed ? badge(`الإضافة مركّبة (v${linkedinSync.version})`, "good") : badge("الإضافة مش مركّبة أو مش مسموح لها بهاد الموقع", "bad")),
     installed && !linkedinSync.history ? h("p", { class: "advice warn-note" }, `نسخة الإضافة عندك (v${linkedinSync.version}) بتجيب آخر المحادثات بس، فممكن ناس حكيت معهم يطلعوا "أول تواصل". نزّل النسخة الجديدة من هون وركّبها مكان القديمة، وبعدين حدّث الصفحة.`) : null,
     installed && linkedinSync.history && !sync.historyAt ? h("p", { class: "advice" }, "المزامنة الجاية بتسحب كل رسائلك القديمة مرة وحدة، وبتاخذ كم دقيقة حسب عدد المحادثات.") : null,
+    installed && !linkedinSync.companies ? h("p", { class: "advice warn-note" }, `نسخة الإضافة عندك (v${linkedinSync.version}) بتعرف الشركة بس إذا مكتوبة بعنوان البروفايل، فالبحث باسم شركة ما بيطلّع كل اللي بيشتغلوا فيها. نزّل النسخة الجديدة من هون وركّبها مكان القديمة، وبعدين حدّث الصفحة.`) : null,
+    installed && linkedinSync.companies && !sync.companiesAt ? h("p", { class: "advice" }, "المزامنة الجاية بتقرا الشركات الحالية لكل الأشخاص من بروفايلاتهم، وبتاخذ كم دقيقة حسب عددهم. بعدها بتقرا بس الأشخاص الجداد، وبتحدّث الكل مرة كل 30 يوم.") : null,
     h("p", { class: "muted" }, sync.lastSyncAt
       ? `آخر مزامنة: ${sync.lastSyncAt.slice(0, 16).replace("T", " ")}. المزامنة الجاية بتسحب بس الأشخاص والرسائل الأحدث من هيك.`
       : "ما في مزامنة لسا. أول مزامنة بتسحب كل شي، فالأفضل ترفع الـ Export أول."),

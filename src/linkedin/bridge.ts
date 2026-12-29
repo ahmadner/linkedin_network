@@ -149,6 +149,10 @@ export function supportsHistory(hello: HelloResponse | null): boolean {
   return Boolean(hello?.features?.includes("history"));
 }
 
+export function supportsCompanies(hello: HelloResponse | null): boolean {
+  return Boolean(hello?.features?.includes("companies"));
+}
+
 export async function startPostsSync(since: string): Promise<PostsJob | null> {
   return (await send<PostsJobResponse>({ type: "posts-start", since })).job;
 }
