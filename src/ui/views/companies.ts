@@ -2,7 +2,7 @@ import type { CompanyRow, Contact } from "../../core/types";
 import { rankCompanies, searchTerms } from "../../core/search";
 import { COMPANY_COLUMNS } from "../../io/excel";
 import { avatar, badge, exportLinks, noData, type Ctx } from "../context";
-import { fmtNumber, h, replace } from "../dom";
+import { fmtNumber, h, liveCount, replace } from "../dom";
 import { icon } from "../icons";
 import { openContact, showCompany } from "./contacts";
 
@@ -38,6 +38,7 @@ export function renderCompanies(ctx: Ctx): HTMLElement {
   const best = bestContacts(ctx.store.analysis.contacts);
   const members = membersByCompany(ctx.store.analysis.contacts);
   const host = h("div", { class: "view" });
+  const count = liveCount();
   const draw = (): void => {
     const hits = rankCompanies(all.filter((r) => !view.recruiters || r.hasRecruiter), members, searchTerms(view.q));
     const list = hits.map((hit) => hit.row);
@@ -50,17 +51,18 @@ export function renderCompanies(ctx: Ctx): HTMLElement {
       return h("button", { type: "button", class: "task-main", onclick: () => openContact(ctx, c.id) }, avatar(ctx, c),
         h("span", { class: "task-text" }, h("span", { class: "task-name" }, c.fullName), h("span", { class: "task-sub", dir: "auto" }, c.positionPrimary || c.positionClean)));
     };
+    count.textContent = `${fmtNumber(list.length)} شركة`;
     replace(host,
       h("div", { class: "bulk" }, h("strong", {}, `${fmtNumber(list.length)} شركة`), exportLinks(ctx, "companies", COMPANY_COLUMNS, () => list)),
-      list.length === 0 ? h("div", { class: "card empty" }, h("h2", {}, "ما في شركات بهالبحث"), h("p", { class: "muted" }, "جرّب كلمة ثانية.")) : h("div", { class: "scroll", tabindex: 0, role: "region", "aria-label": "جدول الشركات" }, h("table", { class: "grid compact-rows" },
+      list.length === 0 ? h("div", { class: "card empty" }, h("h2", {}, "ما في شركات بهالبحث"), h("p", { class: "muted" }, "جرّب كلمة ثانية.")) : h("div", { class: "scroll", tabindex: 0, role: "region", "aria-label": "جدول الشركات" }, h("table", { class: "grid compact-rows people companies" },
         h("thead", {}, h("tr", {}, ["الشركة", "معارف", "أفضل مدخل", "Recruiter", "أصحاب قرار", "أعلى نقاط"].map((t) => h("th", {}, t)))),
         h("tbody", {}, list.slice(view.page * PAGE_SIZE, (view.page + 1) * PAGE_SIZE).map((r) => h("tr", {},
-          h("td", {}, h("span", { class: "person-text" }, h("span", { class: "name", dir: "auto" }, r.name), h("span", { class: "sub" }, r.industry))),
-          h("td", {}, h("button", { type: "button", class: "link", title: "شوفهم بجهات الاتصال", onclick: () => showCompany(ctx, r) }, fmtNumber(r.count))),
-          h("td", {}, entry(r)),
-          h("td", {}, r.hasRecruiter ? badge("في", "good") : badge("ما في")),
-          h("td", {}, fmtNumber(r.decisionMakers)),
-          h("td", {}, r.bestScore),
+          h("td", { class: "who" }, h("span", { class: "person-text" }, h("span", { class: "name", dir: "auto" }, r.name), h("span", { class: "sub", dir: "auto" }, r.industry))),
+          h("td", { "data-label": "معارف" }, h("button", { type: "button", class: "link", title: "شوفهم بجهات الاتصال", onclick: () => showCompany(ctx, r) }, fmtNumber(r.count))),
+          h("td", { class: "entry", "data-label": "أفضل مدخل" }, entry(r)),
+          h("td", { "data-label": "Recruiter" }, r.hasRecruiter ? badge("في", "good") : badge("ما في")),
+          h("td", { "data-label": "أصحاب قرار" }, fmtNumber(r.decisionMakers)),
+          h("td", { "data-label": "أعلى نقاط" }, r.bestScore),
         ))),
       )),
       pages > 1 ? h("nav", { class: "pager", "aria-label": "الصفحات" },
@@ -85,6 +87,7 @@ export function renderCompanies(ctx: Ctx): HTMLElement {
   draw();
   return h("div", { class: "view" },
     h("div", { class: "filters card" }, h("div", { class: "toolbar" }, h("span", { class: "search-box" }, icon("search"), search), h("label", { class: "check" }, recruiters, "فيها Recruiter بس"))),
+    count,
     host,
   );
 }

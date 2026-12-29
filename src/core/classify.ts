@@ -1,3 +1,4 @@
+import { memoize } from "./memo";
 import { foldArabic } from "./text";
 
 function folded(rx: RegExp): RegExp {
@@ -62,7 +63,7 @@ const IC_FALLBACK = folded(
   /\b(engineer|developer|programmer|designer|analyst|scientist|architect|administrator|technician|accountant|nurse|doctor|physician|pharmacist|teacher|lecturer|researcher|officer|associate|executive|agent|representative|coordinator|specialist|consultant|auditor|editor|writer|translator|recruiter|tester|qa|operator|assistant)\b|مهندس|مطور|مبرمج|محاسب|مصمم|محلل|معلم|مدرس|أستاذ|باحثة?(?!\s*عن)|ممرض|طبيب|صيدلاني|موظف|أخصائي|مسؤول|مندوب|منسق|مدقق|محام|مترجم|فني/i,
 );
 
-export function classifySeniority(title: string): Classification<Seniority> & { rank: number } {
+export const classifySeniority = memoize((title: string): Classification<Seniority> & { rank: number } => {
   const t = foldArabic(title || "").replace(PRODUCT_OWNER, "product manager$1").replace(ASSISTS_SOMEONE, "$1").trim();
   if (!t) return { label: "Unknown", rank: 0, evidence: "empty title" };
 
@@ -77,7 +78,7 @@ export function classifySeniority(title: string): Classification<Seniority> & { 
   }
   if (IC_FALLBACK.test(t)) return { label: "Mid IC", rank: SENIORITY_RANK["Mid IC"], evidence: "individual-contributor title" };
   return { label: "Unknown", rank: 0, evidence: "no rule matched" };
-}
+});
 
 const FUNCTION_RULES = ([
   ["HR & Recruiting", /\b(recruit\w*|talent\s+(?:acquisition|partner|sourc\w*)|sourcer|headhunt\w*|hr\b|human\s+resources?|people\s+(?:ops|operations|partner|team)|hrbp|chro|compensation|benefits|l&d|learning\s+and\s+development|employer\s+brand|hiring)\b|موارد\s*بشرية|توظيف/gi, 3],
@@ -105,7 +106,7 @@ const FUNCTION_RULES = ([
 
 export const FUNCTION_LABELS: string[] = [...FUNCTION_RULES.map(([label]) => label), "Unknown"];
 
-export function classifyFunction(title: string): Classification & { all: string[] } {
+export const classifyFunction = memoize((title: string): Classification & { all: string[] } => {
   const t = foldArabic(title || "").trim();
   if (!t) return { label: "Unknown", evidence: "empty title", all: [] };
 
@@ -123,7 +124,7 @@ export function classifyFunction(title: string): Classification & { all: string[
   const ordered = [...scores.entries()].sort((a, b) => b[1] - a[1]).map(([label]) => label);
   const best = ordered[0] ?? "Unknown";
   return { label: best, evidence: `matched: ${evidence.get(best) ?? ""}`, all: ordered };
-}
+});
 
 const INDUSTRY_RULES = ([
   ["Government & Public Sector", /\b(ministr\w*|government|municipalit\w*|authority|department\s+of|public\s+sector|royal|federal|national\s+(?:agency|center|centre)|customs|parliament|embassy|council)\b|وزارة|حكوم[؀-ۿ]*|هيئة|أمانة|بلدية|سلطة/i],

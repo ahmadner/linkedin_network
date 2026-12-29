@@ -207,6 +207,24 @@ export class ViewHost {
   }
 }
 
+export function keepTabInside(panel: HTMLElement): void {
+  panel.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" || e.altKey || e.ctrlKey || e.metaKey) return;
+    const stops = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.checkVisibility());
+    const first = stops[0];
+    const last = stops.at(-1);
+    if (!first || !last) return;
+    const from = document.activeElement;
+    if (e.shiftKey ? from !== first && from !== panel : from !== last) return;
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  });
+}
+
+export function liveCount(): HTMLElement {
+  return h("p", { class: "sr-only", role: "status" });
+}
+
 export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number): (...args: A) => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return (...args: A) => {

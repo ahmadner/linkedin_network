@@ -3,7 +3,7 @@ import { classifyFunction, classifyIndustry, classifySeniority, isDecisionMaker,
 import { contactSlugs } from "./conversations";
 import { daysBetween, parseDate } from "./dates";
 import { hasMessageData, HistoryIndex, contactedBefore, logEvents, outreachMode, trackingEvents } from "./history";
-import { ARCHETYPE_LABEL, MessageBuilder, MODE_LABEL, pickArchetype, profileGaps } from "./messages";
+import { ARCHETYPE_LABEL, messageWriter, MODE_LABEL, pickArchetype, profileGaps } from "./messages";
 import { prepareTargeting, scoreContact } from "./scoring";
 import { manualDirections, type InboxOverride } from "./inbox";
 import { cleanEmail, cleanPersonName, cleanPosition, cleanProfileUrl, countryFromSlug, currentCompany, greetingName, isWrongGuess, legacyCompanyKey, nameKey, personKey, profileKey } from "./text";
@@ -140,10 +140,10 @@ export function keepSavedIds(people: PersonRecord[], saved: ReadonlySet<string>)
     const id = nameId(p.record);
     const prefix = namePrefix(id);
     sameName.set(prefix, (sameName.get(prefix) ?? 0) + 1);
-    return { p, id, prefix };
+    return { p, id, prefix, date: parseDate(p.record.connectedOn) ?? "9" };
   });
   const oldId = new Map<PersonRecord, string>();
-  const byDate = [...named].sort((a, b) => (parseDate(a.p.record.connectedOn) ?? "9").localeCompare(parseDate(b.p.record.connectedOn) ?? "9") || a.p.id.localeCompare(b.p.id));
+  const byDate = [...named].sort((a, b) => a.date.localeCompare(b.date) || a.p.id.localeCompare(b.p.id));
   for (const { p, id, prefix } of byDate) {
     if (saved.has(p.id)) continue;
     const old = savedNames.get(prefix) ?? [];
@@ -172,7 +172,7 @@ function applyAiLabel<T extends string>(current: T, ai: string | undefined, allo
 
 export function analyze(input: AnalysisInput): Analysis {
   const { dataset, profile, today } = input;
-  const builder = new MessageBuilder(profile);
+  const write = messageWriter(profile);
   const { records: people, removed } = dedupe(dataset.connections);
   const saved = new Set([...Object.keys(input.tracking), ...Object.keys(input.aiMessages), ...Object.keys(input.aiClassifications), ...(input.savedIds ?? [])]);
   const records = keepSavedIds(people, saved);
@@ -268,7 +268,7 @@ export function analyze(input: AnalysisInput): Analysis {
       targetFunctions: profile.targeting.target_functions,
     });
     const gName = greetingName(c.name.first, c.name.full);
-    const messages = builder.build({
+    const messages = write({
       greetingName: gName,
       theirRole: c.pos.primary || c.pos.clean,
       company: c.companyClean,

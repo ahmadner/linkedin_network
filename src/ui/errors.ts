@@ -36,6 +36,7 @@ const MESSAGES: Array<[RegExp, string | ((m: RegExpExecArray) => string)]> = [
   [/could not open a linkedin tab|linkedin tab did not answer|no tab with id/i, "ما قدرت أفتح LinkedIn بالمتصفح. تأكد إنك مسجّل دخول وجرّب مرة ثانية."],
   [/endpoints did not answer/i, "LinkedIn ما رد على طلبات المزامنة. ممكن يكون غيّر طريقة عمله، جرّب بعد شوي."],
   [/linkedin answered (\d+)/i, (m) => `LinkedIn رد بخطأ (${m[1]}). جرّب بعد شوي.`],
+  [/no work history/i, "LinkedIn ما رجّع شركات هالأشخاص. جرّب المزامنة بعد شوي."],
   [/no conversation with this contact/i, "ما في محادثة مع هالشخص."],
   [/no connections\.csv found/i, "ما لقيت Connections.csv. ارفع ملف الـ zip كامل أو ملف Connections.csv."],
   [/does not look like a linkedin connections\.csv/i, "هاد الملف مش Connections.csv من LinkedIn (ما فيه عمود First Name و Last Name)."],
@@ -60,12 +61,14 @@ const MESSAGES: Array<[RegExp, string | ((m: RegExpExecArray) => string)]> = [
   [/failed to fetch|networkerror|load failed/i, "ما في اتصال بالإنترنت أو الخدمة مش متاحة هلأ. جرّب مرة ثانية."],
 ];
 
+const ARABIC = /[\u0600-\u06ff]/;
+
 export function arabicError(message: string): string {
   for (const [re, text] of MESSAGES) {
     const match = re.exec(message);
     if (match) return typeof text === "string" ? text : text(match);
   }
-  return message;
+  return !message || ARABIC.test(message) ? message : `صار خطأ غير متوقع. جرّب مرة ثانية. (${message})`;
 }
 
 export function errorText(error: unknown): string {

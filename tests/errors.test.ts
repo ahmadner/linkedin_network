@@ -17,8 +17,10 @@ describe("arabic error messages", () => {
     expect(arabicError("OpenAI error 503: Service Unavailable")).toContain("503");
   });
 
-  it("returns messages it does not know as they are", () => {
+  it("keeps Arabic messages and explains unknown ones in Arabic", () => {
     expect(arabicError("ما قدرت أقرأ الصورة.")).toBe("ما قدرت أقرأ الصورة.");
+    expect(arabicError("")).toBe("");
+    expect(arabicError("x is not a function")).toBe("صار خطأ غير متوقع. جرّب مرة ثانية. (x is not a function)");
   });
 
   it("reads errors of any kind", () => {

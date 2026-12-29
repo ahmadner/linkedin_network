@@ -1,3 +1,5 @@
+import { memoize } from "./memo";
+
 const EMOJI_RE = /[\p{Extended_Pictographic}\p{Regional_Indicator}\u{FE00}-\u{FE0F}\u{20E3}\u{2190}-\u{21FF}\u{2B00}-\u{2BFF}]+/gu;
 const ZERO_WIDTH_RE = /[​-‏‪-‮⁦-⁩﻿]/g;
 const HASHTAG_RE = /#[\p{L}\p{N}_]+/gu;
@@ -121,7 +123,7 @@ export function nameKey(value: string): string {
   return (value || "").toLowerCase().replace(/[^a-z؀-ۿ]/g, "");
 }
 
-function cleanNamePart(part: string): string {
+const cleanNamePart = memoize((part: string): string => {
   let p = stripJunk(part).replace(PRONOUN_RE, "").replace(BANNER_RE, "");
   const comma = p.indexOf(",");
   if (comma >= 0) {
@@ -135,7 +137,7 @@ function cleanNamePart(part: string): string {
   }
   p = p.replace(/["`~^*_=<>[\]{}]/g, "").replace(/\s*[-–—]\s*$/, "");
   return stripChars(collapseSpaces(p), " .,-");
-}
+});
 
 export function cleanPersonName(first: string, last: string): CleanName {
   const f = cleanNamePart(first);
@@ -143,11 +145,10 @@ export function cleanPersonName(first: string, last: string): CleanName {
   return { first: f, last: l, full: `${f} ${l}`.trim() };
 }
 
-export function personKey(name: string): string {
-  return cleanNamePart(name).normalize("NFKD").toLowerCase().replace(/[^\p{L}]|ـ/gu, "").replace(/[ىی]/g, "ي").replace(/ة/g, "ه").replace(/ک/g, "ك");
-}
+export const personKey = memoize((name: string): string =>
+  cleanNamePart(name).normalize("NFKD").toLowerCase().replace(/[^\p{L}]|ـ/gu, "").replace(/[ىی]/g, "ي").replace(/ة/g, "ه").replace(/ک/g, "ك"));
 
-export function foldArabic(value: string): string {
+export const foldArabic = memoize((value: string): string => {
   return value
     .normalize("NFKD")
     .replace(/[\p{M}ـ]/gu, "")
@@ -155,9 +156,9 @@ export function foldArabic(value: string): string {
     .replace(/ة/g, "ه")
     .replace(/ک/g, "ك")
     .replace(/(?<!\p{L})([وبل]?)ال(?=\p{L}{2})/gu, "$1");
-}
+});
 
-export function cleanPosition(position: string): { clean: string; primary: string } {
+export const cleanPosition = memoize((position: string): { clean: string; primary: string } => {
   let p = stripJunk(position).replace(BANNER_RE, "").replace(HASHTAG_RE, "");
   p = stripChars(p.replace(/\s{2,}/g, " ").trim(), " |-•·,");
   const segments = p.split(TITLE_SPLIT_RE).map((s) => s.trim()).filter(Boolean);
@@ -168,7 +169,7 @@ export function cleanPosition(position: string): { clean: string; primary: strin
   }
   primary = (primary.split(AT_SPLIT_RE)[0] ?? "").trim();
   return { clean: p, primary };
-}
+});
 
 function tidyCompany(company: string): string {
   const c = stripJunk(company).replace(BANNER_RE, "").replace(/\(\s*(?:formerly|ex|previously)[^)]*\)/gi, "").replace(HASHTAG_RE, "");
@@ -179,7 +180,7 @@ function latinProbe(company: string): string {
   return collapseSpaces(company.toLowerCase().replace(/[^a-z؀-ۿ ]/g, ""));
 }
 
-export function legacyCompanyKey(company: string): string {
+export const legacyCompanyKey = memoize((company: string): string => {
   const probe = latinProbe(tidyCompany(company));
   let key = probe;
   let changed = true;
@@ -193,9 +194,9 @@ export function legacyCompanyKey(company: string): string {
     }
   }
   return collapseSpaces(key) || probe;
-}
+});
 
-export function companyKey(company: string): string {
+export const companyKey = memoize((company: string): string => {
   const words = foldText(tidyCompany(company))
     .replace(/^(?:https?:\/\/)?(?:www\.)?/, "")
     .replace(DOMAIN_RE, " ")
@@ -209,7 +210,7 @@ export function companyKey(company: string): string {
   while (end - start > 1 && COMPANY_SUFFIXES.has(words[end - 1]!)) end -= 1;
   while (end - start > 1 && COMPANY_PREFIXES.has(words[start]!)) start += 1;
   return words.slice(start, end).join(" ");
-}
+});
 
 function companyKind(company: string, key: string): CompanyKind {
   const probe = latinProbe(company);
@@ -219,11 +220,11 @@ function companyKind(company: string, key: string): CompanyKind {
   return "company";
 }
 
-export function cleanCompany(company: string): CleanCompany {
+export const cleanCompany = memoize((company: string): CleanCompany => {
   const clean = tidyCompany(company);
   const key = companyKey(clean);
   return { clean, key, kind: companyKind(clean, key) };
-}
+});
 
 export function isWrongGuess(guess: string): boolean {
   const folded = foldText(guess);
@@ -289,11 +290,11 @@ export function slugOf(url: string): string {
   return canonicalSlug(PROFILE_RE.exec(url || "")?.[1] ?? "");
 }
 
-export function cleanProfileUrl(url: string): { url: string; slug: string } {
+export const cleanProfileUrl = memoize((url: string): { url: string; slug: string } => {
   const u = stripJunk(url);
   const slug = slugOf(u);
   return slug ? { url: `https://www.linkedin.com/in/${slug}`, slug } : { url: u, slug: "" };
-}
+});
 
 export function greetingName(first: string, full: string): string {
   let cand = (first || "").trim();
