@@ -564,7 +564,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
       const { profile, ai } = ctx.store.state;
       const ready = target.filter(canMessage).slice(0, MAX_BATCH);
       if (ready.length === 0) return ctx.toast("ما في حدا عنده رابط بروفايل بهالنتيجة", "error");
-      queueMessages(ctx, ready.map((c) => ({ contact: c, text: messageFor(c, view.source, profile, ai.templates) })));
+      queueMessages(ctx, ready.map((c) => ({ contact: c, text: messageFor(c, view.source, profile, ai.templates) })), target.length - ready.length);
     };
     const tagInput = h("input", { type: "text", list: "known-tags", placeholder: "وسم", "aria-label": "وسم", class: "short", value: view.bulkTag });
     tagInput.addEventListener("input", () => (view.bulkTag = tagInput.value));

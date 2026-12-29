@@ -57,7 +57,7 @@ export async function clearQueue(): Promise<void> {
   view.confirmInvites = false;
 }
 
-export function queueMessages(ctx: Ctx, items: Array<{ contact: Contact; text: string }>): void {
+export function queueMessages(ctx: Ctx, items: Array<{ contact: Contact; text: string }>, leftOut = 0): void {
   let added = 0;
   for (const { contact, text } of items) {
     if (!canMessage(contact) || !text.trim()) continue;
@@ -74,7 +74,7 @@ export function queueMessages(ctx: Ctx, items: Array<{ contact: Contact; text: s
   setQueue({ messages: view.messages });
   view.confirmMessages = false;
   view.tab = "message";
-  const skipped = items.length - added;
+  const skipped = items.length - added + leftOut;
   ctx.toast(skipped > 0 ? `انضاف ${fmtNumber(added)} لقائمة الإرسال. ${fmtNumber(skipped)} ما انضافوا (بدون رابط أو رسالة، أو القائمة وصلت ${MAX_BATCH}).` : `انضاف ${fmtNumber(added)} لقائمة الإرسال`);
   ctx.go("outreach");
 }
