@@ -325,6 +325,7 @@ export function analyze(input: AnalysisInput): Analysis {
       archetypeLabel: ARCHETYPE_LABEL[archetype],
       score: score.score,
       bucket: score.bucket,
+      fitBucket: score.fitBucket,
       scoreBreakdown: score.breakdown,
       tracking: tracking ?? newTracking(),
       ai: ai && ai.mode === mode ? ai : null,

@@ -1,4 +1,5 @@
 import { daysBetween } from "./dates";
+import { awaitingMe, awaitingThem, FOLLOW_UP_AFTER_DAYS } from "./history";
 import { activeOverride, conversations, sameMoment, type Conversation, type InboxOverride } from "./inbox";
 import { companyIndex } from "./companies";
 import { personKey } from "./text";
@@ -85,7 +86,6 @@ export const PLAY_LABEL: Record<PlayKind, string> = {
 
 const WEAK_BELOW = 5;
 const RECONNECT_AFTER_DAYS = 90;
-const FOLLOW_UP_AFTER_DAYS = 7;
 const PER_COMPANY = 2;
 const SIGNAL_DAYS = 60;
 const ADDED_DAYS = 30;
@@ -222,6 +222,19 @@ function scoreReason(c: Contact): string {
   return bits.filter(Boolean).join(" · ");
 }
 
+export function followUpDue(c: Contact): boolean {
+  return awaitingThem(c) && c.bucket !== "X" && c.bucket !== "D" && (c.daysSinceContact ?? 0) >= FOLLOW_UP_AFTER_DAYS;
+}
+
+function worthReconnecting(c: Contact): boolean {
+  return c.mode === "reconnect" && (c.daysSinceContact ?? Infinity) >= RECONNECT_AFTER_DAYS;
+}
+
+export function worthStarting(c: Contact): boolean {
+  if ((c.bucket !== "A" && c.bucket !== "B") || isClosed(c) || awaitingMe(c)) return false;
+  return c.mode === "cold" || worthReconnecting(c);
+}
+
 export function suggestPeople(contacts: Contact[], limit = 60): PersonSuggestion[] {
   const out: PersonSuggestion[] = [];
   const perCompany = new Map<string, number>();
@@ -232,18 +245,18 @@ export function suggestPeople(contacts: Contact[], limit = 60): PersonSuggestion
     perCompany.set(key, used + 1);
     return true;
   };
-  const ranked = [...contacts].filter((c) => c.bucket !== "X" && !isClosed(c)).sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const ranked = [...contacts].sort((a, b) => b.score - a.score || a.idx - b.idx);
 
   for (const c of ranked) {
-    if (c.mode !== "nudge" || (c.daysSinceContact ?? 0) < FOLLOW_UP_AFTER_DAYS || c.bucket === "D" || c.history.lastDirection === "done") continue;
+    if (!followUpDue(c)) continue;
     if (take(c)) out.push({ contact: c, action: "follow_up", reason: `بعتتله قبل ${c.daysSinceContact ?? "?"} يوم وما رد. ${scoreReason(c)}` });
   }
   for (const c of ranked) {
-    if (c.mode !== "reconnect" || (c.daysSinceContact ?? Infinity) < RECONNECT_AFTER_DAYS || (c.bucket !== "A" && c.bucket !== "B")) continue;
+    if (!worthStarting(c) || c.mode !== "reconnect") continue;
     if (take(c)) out.push({ contact: c, action: "reconnect", reason: `حكيتوا قبل، وآخر تواصل قبل ${c.daysSinceContact ?? "?"} يوم. ${scoreReason(c)}` });
   }
   for (const c of ranked) {
-    if (c.mode !== "cold" || (c.bucket !== "A" && c.bucket !== "B")) continue;
+    if (!worthStarting(c) || c.mode !== "cold") continue;
     if (take(c)) out.push({ contact: c, action: "start", reason: `ما في تواصل بينكم لسا. ${scoreReason(c)}` });
   }
   const order: Record<ActionKind, number> = { follow_up: 0, reconnect: 1, start: 2 };
