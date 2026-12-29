@@ -42,7 +42,6 @@ export interface Conversation {
   status: Exclude<ConversationStatus, "done">;
   pending: number;
   thread: string;
-  search: string;
 }
 
 export function partyKey(p: Party): string {
@@ -96,7 +95,6 @@ function conversationOf(key: string, list: StoredMessage[]): Conversation {
     status: last.outgoing ? "awaiting_them" : "awaiting_me",
     pending,
     thread,
-    search: `${party.map((p) => p.name).join(" ")} ${list.map((m) => m.content).join(" ")}`.toLowerCase(),
   };
 }
 

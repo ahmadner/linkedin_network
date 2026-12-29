@@ -1,5 +1,6 @@
 import { conversationIndex } from "../../core/conversations";
 import { activeOverride, conversations, CONVERSATION_STATUS_LABEL, CONVERSATION_STATUSES, MESSAGE_STATUS_LABEL, statusOf, type Conversation, type ConversationStatus, type InboxItem } from "../../core/inbox";
+import { conversationMatches, searchTerms } from "../../core/search";
 import { personKey } from "../../core/text";
 import type { Contact, Party } from "../../core/types";
 import { INBOX_COLUMNS } from "../../io/excel";
@@ -232,8 +233,8 @@ export function renderMessages(ctx: Ctx, rerender: () => void): HTMLElement {
   let filtered: Conversation[] = [];
 
   const draw = (): void => {
-    const needle = view.q.trim().toLowerCase();
-    filtered = all.filter((c) => (!view.filter || statuses.get(c.key) === view.filter) && (!needle || c.search.includes(needle)));
+    const terms = searchTerms(view.q);
+    filtered = all.filter((c) => (!view.filter || statuses.get(c.key) === view.filter) && conversationMatches(c, terms));
     summary.textContent = filtered.length === all.length ? `${fmtNumber(all.length)} محادثة` : `${fmtNumber(filtered.length)} من ${fmtNumber(all.length)} محادثة`;
     if (filtered.length === 0) {
       replace(listHost, h("li", { class: "empty-line" }, h("p", {}, all.length === 0 ? "ما في رسائل لسا. اعمل مزامنة أو ارفع ملف الـ Export." : "ما في محادثات بهالبحث أو الحالة.")));

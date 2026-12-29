@@ -6,6 +6,7 @@ import {
   contentStats, draftTitle, DRAFT_STATUSES, FORMAT_LABEL, hasArabic, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, LANG_LABEL, MAX_IMAGE_COUNT, newDraft, newId, normalizeHashtag, POST_FORMATS, STATUS_LABEL, WEEKDAYS_AR,
   type ContentIdea, type ContentLang, type Draft, type DraftStatus, type ImageAspect, type ImageQuality, type Post, type PostFormat, type PostMetrics,
 } from "../../core/content";
+import { searchMatcher } from "../../core/search";
 import { barFill, columnChart } from "../charts";
 import { ago, badge, card, emptyState, kpi, runAi, type Ctx } from "../context";
 import { confirmDialog } from "../confirm";
@@ -356,20 +357,24 @@ function quickIdea(ctx: Ctx): HTMLElement {
   return h("div", { class: "quick-idea" }, input, h("button", { type: "button", class: "icon-btn", "aria-label": "أضف الفكرة", onclick: add }, icon("plus")));
 }
 
+function refocusSearch(scope: string): void {
+  requestAnimationFrame(() => {
+    const el = document.querySelector<HTMLInputElement>(`${scope} input[type=search]`);
+    el?.focus();
+    el?.setSelectionRange(el.value.length, el.value.length);
+  });
+}
+
 function renderBoard(ctx: Ctx): HTMLElement {
   const content = ctx.store.state.content;
-  const q = ui.search.trim().toLowerCase();
+  const found = searchMatcher(ui.search);
   const pillars = [...new Set(content.drafts.map((d) => d.pillar).filter(Boolean))];
-  const visible = content.drafts.filter((d) => (!ui.pillar || d.pillar === ui.pillar) && (!q || `${d.title} ${d.text} ${d.pillar}`.toLowerCase().includes(q)));
+  const visible = content.drafts.filter((d) => (!ui.pillar || d.pillar === ui.pillar) && found(d.title, d.text, d.pillar));
   const search = h("input", { type: "search", value: ui.search, placeholder: "دوّر بالمسودات", "aria-label": "دوّر بالمسودات" });
   search.addEventListener("input", () => {
     ui.search = search.value;
     ctx.store.emit();
-    requestAnimationFrame(() => {
-      const el = document.querySelector<HTMLInputElement>(".board-tools input[type=search]");
-      el?.focus();
-      el?.setSelectionRange(el.value.length, el.value.length);
-    });
+    refocusSearch(".board-tools");
   });
   const order = (a: Draft, b: Draft): number => (a.scheduledFor || "9999").localeCompare(b.scheduledFor || "9999") || b.updatedAt.localeCompare(a.updatedAt);
   const byStatus = new Map(DRAFT_STATUSES.map((st) => [st, visible.filter((d) => d.status === st).sort(order)]));
@@ -703,14 +708,15 @@ function engagementOf(p: Post): number {
 
 function renderPosts(ctx: Ctx): HTMLElement {
   const posts = ctx.store.state.content.posts;
-  const q = ui.postSearch.trim().toLowerCase();
-  const filtered = posts.filter((p) => !q || p.text.toLowerCase().includes(q));
+  const found = searchMatcher(ui.postSearch);
+  const filtered = posts.filter((p) => found(p.text));
   const sorted = ui.postSort === "top" ? [...filtered].sort((a, b) => engagementOf(b) - engagementOf(a) || b.at.localeCompare(a.at)) : filtered;
   const search = h("input", { type: "search", value: ui.postSearch, placeholder: "دوّر بمنشوراتك", "aria-label": "دوّر بمنشوراتك" });
-  search.addEventListener("change", () => {
+  search.addEventListener("input", () => {
     ui.postSearch = search.value;
     ui.postLimit = 20;
     ctx.store.emit();
+    refocusSearch(".post-tools");
   });
   const sort = h("div", { class: "segmented", role: "group", "aria-label": "الترتيب" },
     h("button", { type: "button", "aria-pressed": String(ui.postSort === "new"), onclick: () => { ui.postSort = "new"; ctx.store.emit(); } }, "الأحدث"),
@@ -720,7 +726,7 @@ function renderPosts(ctx: Ctx): HTMLElement {
     postsSyncCard(ctx),
     addPostForm(ctx),
     posts.length ? h("section", { class: "card" },
-      h("div", { class: "toolbar" }, h("div", { class: "search-box" }, icon("search"), search), sort, h("span", { class: "muted small" }, `${fmtNumber(filtered.length)} منشور`)),
+      h("div", { class: "toolbar post-tools" }, h("div", { class: "search-box" }, icon("search"), search), sort, h("span", { class: "muted small" }, `${fmtNumber(filtered.length)} منشور`)),
       h("ul", { class: "post-list" }, sorted.slice(0, ui.postLimit).map((p) => postRow(ctx, p))),
       sorted.length > ui.postLimit ? h("div", { class: "pager" }, h("button", { type: "button", class: "secondary", onclick: () => { ui.postLimit += 20; ctx.store.emit(); } }, `اعرض أكثر (${fmtNumber(sorted.length - ui.postLimit)})`)) : null,
     ) : null,

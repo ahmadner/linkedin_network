@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { companiesUrl, parseConnections, parseCurrentCompanies } from "../extension/src/linkedin";
 import { companyTargets, sanitizeSince } from "../extension/src/options";
 import type { CollectedConnection } from "../extension/src/protocol";
+import { companyIndex } from "../src/core/companies";
 import { emptyDataset, knownCompanies, mergeSync, needsCompanies, sanitizeSyncPayload } from "../src/core/dataset";
-import { analyze } from "../src/core/pipeline";
+import { networkGaps } from "../src/core/opportunities";
+import { analyze, contactKey } from "../src/core/pipeline";
 import { defaultProfile } from "../src/core/profile";
-import { contactMatches, searchMatcher, searchTerms } from "../src/core/search";
-import { currentCompany } from "../src/core/text";
-import type { Dataset } from "../src/core/types";
+import { contactMatches, rankCompanies, searchMatcher, searchTerms } from "../src/core/search";
+import { cleanCompany, companyKey, currentCompany } from "../src/core/text";
+import type { Contact, Dataset } from "../src/core/types";
 import { emptyState, exportStateZip, readStateZip } from "../src/io/state";
 
 const LINA = "ACoAAA1111111111111111";
@@ -118,8 +120,8 @@ describe("contact search", () => {
   it("finds everyone in a company, by either name", () => {
     expect(search(dataset, "mostaql")).toEqual(["headline", "main", "second"]);
     expect(search(dataset, " MOSTAQL ")).toEqual(["headline", "main", "second"]);
-    expect(search(dataset, "مستقل")).toEqual(["main", "second"]);
-    expect(search(dataset, MOSTAQL)).toEqual(["main", "second"]);
+    expect(search(dataset, "مستقل")).toEqual(["headline", "main", "second"]);
+    expect(search(dataset, MOSTAQL)).toEqual(["headline", "main", "second"]);
     expect(contacts(dataset).find((c) => c.slug === "main")!.companyClean).toBe(MOSTAQL);
   });
 
@@ -156,5 +158,121 @@ describe("companies page", () => {
 
   it("gives a second job its own industry, not the main one", () => {
     expect(companies.find((r) => r.name === "Jawwal Telecom")!.industry).toBe("Telecom");
+  });
+});
+
+describe("one company under several names", () => {
+  const same = (...names: string[]): boolean => {
+    const { keyOf } = companyIndex(names);
+    return new Set(names.map(keyOf)).size === 1;
+  };
+
+  it("joins spelling, punctuation, domain and legal form variants", () => {
+    expect(same("An-Najah National University", "An Najah National University", "AnNajah National University")).toBe(true);
+    expect(same("Coca-Cola", "Coca Cola", "The Coca-Cola Company")).toBe(true);
+    expect(same("Booking.com", "Booking", "www.booking.com")).toBe(true);
+    expect(same("Nestlé", "Nestle S.A.")).toBe(true);
+    expect(same("Johnson & Johnson", "Johnson and Johnson")).toBe(true);
+    expect(same("I.B.M.", "IBM")).toBe(true);
+    expect(same("شركة الأمل للتجارة", "الامل للتجاره", "شركة الأمل للتجارة ذ.م.م")).toBe(true);
+  });
+
+  it("joins Arabic and English names", () => {
+    expect(same("Mostaql.com | مستقل", "Mostaql", "مستقل")).toBe(true);
+    expect(same("Orange Jordan", "اورانج")).toBe(false);
+    expect(same("Orange", "أورانج")).toBe(true);
+    expect(same("Bank al Etihad | بنك الاتحاد", "Bank al Etihad", "بنك الاتحاد")).toBe(true);
+    expect(same("بنك الاتحاد (Bank al Etihad)", "بنك الإتحاد")).toBe(true);
+  });
+
+  it("keeps different companies apart", () => {
+    expect(same("3M", "M")).toBe(false);
+    expect(same("Studio 54", "Studio 55")).toBe(false);
+    expect(same("Alpha | حلول تقنية", "Beta | حلول تقنية")).toBe(false);
+    expect(same("Acme", "Acme Labs")).toBe(false);
+    expect(same("Alpha - Digital Agency", "Alpha")).toBe(false);
+  });
+
+  it("gives the same keys when it is built again from its own names", () => {
+    const names = ["Bank al Etihad | بنك الاتحاد", "بنك الاتحاد", "Mostaql", "An-Najah", "AnNajah", "Mostaql Platform | مستقل", "أرامكس", "Zain Jordan"];
+    const index = companyIndex(names);
+    const again = companyIndex(names.flatMap((n) => index.namesOf(index.keyOf(n))));
+    expect(names.map(again.keyOf)).toEqual(names.map(index.keyOf));
+  });
+
+  it("knows names in other alphabets and Arabic words for no company", () => {
+    expect(cleanCompany("株式会社日立").kind).toBe("company");
+    expect(cleanCompany("عمل حر").kind).toBe("freelance");
+    expect(cleanCompany("باحث عن عمل").kind).toBe("none");
+    expect(cleanCompany("🚀").kind).toBe("none");
+    expect(cleanCompany("Freelancer.com").kind).toBe("company");
+    expect(companyKey("7-Eleven")).toBe("7 eleven");
+  });
+
+  it("does not take a short name inside another word for the same company", () => {
+    expect(currentCompany("IT", ["Digital House", "IT Group"]).clean).toBe("IT Group");
+  });
+
+  it("keeps the id of people without a profile link", () => {
+    const record = { firstName: "Lina", lastName: "H", profileUrl: "", email: "", company: "Coca-Cola Co.", position: "", connectedOn: "", origin: "export" as const, sourceRow: 1, issues: [] };
+    expect(contactKey(record)).toBe("name:linah|cocacola");
+  });
+
+  it("applies corrections and target companies written in the other language", () => {
+    const dataset = sync(emptyDataset(), [{ slug: "a", headline: "Dev", companies: ["Bank al Etihad | بنك الاتحاد"] }]);
+    const profile = { ...defaultProfile() };
+    profile.targeting = { ...profile.targeting, target_companies: ["بنك الإتحاد"], target_industries: [], target_functions: [] };
+    const { contacts: people } = analyze({ dataset, profile, overrides: { "بنك الاتحاد": "Telecom" }, tracking: {}, log: [], aiMessages: {}, aiClassifications: {}, today: "2026-12-29" });
+    expect(people[0]!.industry).toBe("Telecom");
+    expect(people[0]!.scoreBreakdown).toContain("target company");
+    expect(networkGaps(people, profile)[0]!.contacts).toBe(1);
+  });
+
+  it("does not list a field or a city from the headline as a company", () => {
+    const { companies } = analyzed(sync(emptyDataset(), [
+      { slug: "a", headline: "مصمم في مجال الجرافيك" }, { slug: "b", headline: "خبير في التسويق الرقمي" },
+      { slug: "c", headline: "مهندس في الأردن" }, { slug: "d", headline: "مهندس في شركة الأمل" },
+    ]));
+    expect(companies.map((r) => r.name)).toEqual(["شركة الأمل"]);
+  });
+});
+
+describe("companies page search", () => {
+  const { contacts: people, companies } = analyzed(sync(emptyDataset(), [
+    { slug: "zain-ali", headline: "CEO | Recruiter", companies: ["Acme"] },
+    { slug: "omar", headline: "Dev", companies: ["Zain"] },
+    { slug: "khalil", headline: "Dev", companies: ["Acme"] },
+  ]));
+  const members = new Map<string, Contact[]>();
+  for (const c of people) for (const key of c.companyKeys) members.set(key, [...(members.get(key) ?? []), c]);
+  const find = (query: string) => rankCompanies(companies, members, searchTerms(query)).map((hit) => [hit.row.name, hit.person?.slug ?? ""]);
+
+  it("puts the company itself before companies where a person has that name", () => {
+    expect(find("zain")).toEqual([["Zain", ""], ["Acme", "zain-ali"]]);
+  });
+
+  it("never mixes names of two people, and shows the person that was found", () => {
+    expect(find("zain khalil")).toEqual([]);
+    expect(find("acme khalil")).toEqual([["Acme", "khalil"]]);
+  });
+
+  it("finds companies by Arabic name or sector", () => {
+    expect(find("زين")).toEqual([["Zain", ""]]);
+    expect(find("اتصالات")).toEqual([["Zain", ""]]);
+  });
+});
+
+describe("search spelling", () => {
+  const cases: Array<[string, string]> = [
+    ["عبدالله", "عبد الله"], ["عبد الله", "عبدالله"], ["ابوبكر", "أبو بكر"], ["بها", "بهاء"], ["2026", "٢٠٢٦"], ["علی", "علي"],
+    ["annajah", "An-Najah"], ["mcdonalds", "McDonald's"], ["@acme", "Acme"], ["#مهم", "مهم"], ["josé", "Jose"], ["jose", "José"],
+  ];
+  it.each(cases)("%s finds %s", (query, text) => {
+    expect(searchMatcher(query)(text)).toBe(true);
+  });
+
+  it("does not join separate words or fields", () => {
+    expect(searchMatcher("lina")("Ali", "Nabil")).toBe(false);
+    expect(searchMatcher("c#")("Clean code")).toBe(false);
   });
 });

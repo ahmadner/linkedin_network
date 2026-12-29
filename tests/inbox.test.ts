@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { activeOverride, buildConversations, conversations, manualDirections, sanitizeInbox, statusOf } from "../src/core/inbox";
+import { conversationMatches, searchTerms } from "../src/core/search";
 import type { Party, StoredMessage } from "../src/core/types";
 
 const me: Party = { name: "Me", slug: "me" };
@@ -59,11 +60,11 @@ describe("conversations", () => {
     expect(group?.people).toEqual([omar, lina]);
   });
 
-  it("searches names and every message in lower case", () => {
+  it("searches names and messages, but never mixes words of different messages", () => {
     const [conv] = buildConversations(messages.filter((m) => m.conversationId === "c1"));
-    expect(conv?.search).toContain("lina haddad");
-    expect(conv?.search).toContain("text 1");
-    expect(conv?.search).toContain("text 3");
+    const found = (query: string): boolean => conversationMatches(conv!, searchTerms(query));
+    expect(["LINA haddad", "text 1", "Text 3", "lina 2", ""].map(found)).toEqual([true, true, true, true, true]);
+    expect(["omar", "1 3"].map(found)).toEqual([false, false]);
   });
 
   it("reuses the result for the same message list", () => {
