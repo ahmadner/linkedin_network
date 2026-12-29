@@ -1,11 +1,10 @@
 import { AUTO_SYNC_MINUTES, nextAutoSyncAt, autoSyncDue, parseAutoSync, type AutoSyncSettings } from "../core/autoSync";
-import type { Ctx, ViewId } from "./context";
-import { h, isEditing, select } from "./dom";
+import type { Ctx } from "./context";
+import { h, select } from "./dom";
 import { detectSync, lastSyncStart, linkedinSync, runSync, syncBusy, type ManualSyncOptions } from "./linkedinSync";
 
 const KEY = "lnt.autoSync";
 const CHECK_MS = 15_000;
-const SYNC_VIEWS = new Set<ViewId>(["data", "messages"]);
 const OPTIONS: ManualSyncOptions = { messages: true, photos: false, maxConversations: 3000 };
 
 const LABELS: Record<number, string> = {
@@ -47,16 +46,13 @@ function ready(ctx: Ctx): boolean {
   return linkedinSync.state === "ready" && !linkedinSync.autoPaused && hasBaseline(ctx);
 }
 
-export function startAutoSync(ctx: Ctx, rerender: () => void, view: () => ViewId): void {
+export function startAutoSync(ctx: Ctx, rerender: () => void): void {
   if (started) return;
   started = true;
-  const quiet = (): void => {
-    if (SYNC_VIEWS.has(view()) && !isEditing()) rerender();
-  };
   const tick = (): void => {
     if (!ready(ctx) || syncBusy() || !navigator.onLine) return;
     if (!autoSyncDue(autoSyncSettings(), lastSyncStart(), Date.now())) return;
-    void runSync(ctx, quiet, OPTIONS, true);
+    void runSync(ctx, rerender, OPTIONS, true);
   };
   void detectSync(ctx, rerender).then(tick);
   setInterval(tick, CHECK_MS);

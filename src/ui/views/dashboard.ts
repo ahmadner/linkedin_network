@@ -1,4 +1,7 @@
+import { todayIso } from "../../core/dates";
+import { networkGrowthSplit } from "../../core/insights";
 import { countBy, messageActivity, networkGrowth, replyStats } from "../../core/stats";
+import type { Contact } from "../../core/types";
 import { buildWorkbook, XLSX_TYPE, type Column } from "../../io/excel";
 import { barFill, columnChart } from "../charts";
 import { exportLinks, kpi, MODE_AR, noData, type Ctx } from "../context";
@@ -19,6 +22,10 @@ function bars(ctx: Ctx, title: string, name: string, all: Count[], limit = 12, n
   );
 }
 
+export function addedLastYear(contacts: Contact[], today: string): number {
+  return networkGrowthSplit(contacts, today).months.reduce((sum, m) => sum + m.targeted + m.other, 0);
+}
+
 export function renderDashboard(ctx: Ctx): HTMLElement {
   if (!ctx.store.hasData) return noData(ctx);
   const { contacts, companies } = ctx.store.analysis;
@@ -26,11 +33,11 @@ export function renderDashboard(ctx: Ctx): HTMLElement {
   const n = (value: number): string => fmtNumber(value);
   const exportExcel = async (): Promise<void> => {
     const buffer = await ctx.busy("تجهيز ملف Excel…", () => buildWorkbook(ctx.store.analysis, ctx.store.state.profile));
-    if (buffer) download(`linkedin_network_${new Date().toISOString().slice(0, 10)}.xlsx`, buffer, XLSX_TYPE);
+    if (buffer) download(`linkedin_network_${todayIso()}.xlsx`, buffer, XLSX_TYPE);
   };
 
   const growth = networkGrowth(contacts, 36);
-  const lastYear = growth.slice(-12).reduce((sum, p) => sum + p.added, 0);
+  const lastYear = addedLastYear(contacts, todayIso());
   const activity = messageActivity(messages, 18);
   const replies = replyStats(contacts);
   const countries = countBy(contacts, (c) => c.country);

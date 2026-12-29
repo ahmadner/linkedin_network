@@ -31,6 +31,10 @@ const MESSAGES: Array<[RegExp, string | ((m: RegExpExecArray) => string)]> = [
   [/rate limit or quota/i, "OpenAI طلب نخفف الطلبات. استنى دقيقة وجرّب مرة ثانية."],
   [/openai error (\d+)/i, (m) => `صار خطأ من OpenAI (رمز ${m[1]}). جرّب بعد شوي.`],
   [/quotaexceeded|quota.*exceeded/i, "المساحة المتاحة بالمتصفح خلصت. نزّل ملف حفظ وامسح الصور القديمة."],
+  [/indexeddb|backing store/i, "المتصفح ما قدر يفتح مكان الحفظ. تأكد إنه في مساحة فاضية عالجهاز وإنك مش بوضع التصفح الخاص، وجرّب مرة ثانية."],
+  [/did not accept the messages request/i, "LinkedIn ما قبل طلب قراءة الرسائل. جرّب بعد شوي."],
+  [/invalid zip data|unexpected eof/i, "ملف الـ zip خربان أو ما اكتمل تنزيله. نزّله مرة ثانية وجرّب."],
+  [/background task (crashed|failed)/i, "ما قدرت أكمّل تجهيز الملف. جرّب مرة ثانية."],
   [/failed to fetch|networkerror|load failed/i, "ما في اتصال بالإنترنت أو الخدمة مش متاحة هلأ. جرّب مرة ثانية."],
 ];
 
