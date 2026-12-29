@@ -1,4 +1,5 @@
 import type { Candidate, OutboxItem } from "../../extension/src/protocol";
+import { localDay } from "./dates";
 import { newTracking } from "./pipeline";
 import { TEMPLATE_IDS, TEMPLATE_LABEL, TemplateBuilder, type TemplateId } from "./templates";
 import type { AiTemplate, Contact, Lang, MessageSet, Profile, Tracking } from "./types";
@@ -35,11 +36,6 @@ export function personalize(note: string, name: string): string {
 }
 
 const LATER_STATUSES = new Set(["Replied", "Meeting booked", "Referred", "Closed - no fit"]);
-
-function localDay(at: string): string {
-  const d = new Date(at);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 export function sentTracking(current: Tracking | undefined, sentAt: string): Tracking | null {
   const day = localDay(sentAt);

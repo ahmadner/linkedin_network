@@ -2,7 +2,7 @@ import { generateMessages, generateTemplate, templateKey } from "../../ai/featur
 import { FUNCTION_LABELS, INDUSTRY_LABELS } from "../../core/classify";
 import { STAGE_LABEL, STAGES } from "../../core/conversation";
 import { conversationIndex } from "../../core/conversations";
-import { todayIso } from "../../core/dates";
+import { localStamp, todayIso } from "../../core/dates";
 import { MAX_BATCH, MESSAGE_SOURCES, messageFor, type MessageSource } from "../../core/outreach";
 import { newTracking } from "../../core/pipeline";
 import { contactMatches, searchTerms } from "../../core/search";
@@ -16,7 +16,6 @@ import { analysisSection, messageBlock, textDir } from "../analysis";
 import { confirmDialog } from "../confirm";
 import { field, fmtNumber, h, replace, select, tabList, tabPanel, textArea, textInput } from "../dom";
 import { icon } from "../icons";
-import { localStamp } from "../localTime";
 import { queueMessages } from "./outreach";
 
 const PAGE_SIZE = 50;

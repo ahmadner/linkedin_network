@@ -1,4 +1,5 @@
 import { classifyFunction, classifyIndustry, classifySeniority, isDecisionMaker, isRecruiter, SENIORITY_RANK, type Seniority } from "./classify";
+import { contactSlugs } from "./conversations";
 import { daysBetween, parseDate } from "./dates";
 import { hasMessageData, HistoryIndex, contactedBefore, logEvents, outreachMode, trackingEvents } from "./history";
 import { ARCHETYPE_LABEL, MessageBuilder, MODE_LABEL, pickArchetype, profileGaps } from "./messages";
@@ -225,7 +226,7 @@ export function analyze(input: AnalysisInput): Analysis {
   for (const c of staged) for (const key of c.companyKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
 
   const index = new HistoryIndex(dataset, logEvents(input.log));
-  const manual = manualDirections(dataset.messages, input.inbox ?? {});
+  const manual = manualDirections(dataset.messages, input.inbox ?? {}, contactSlugs(dataset));
 
   const contacts: Contact[] = staged.map((c) => {
     const tracking = input.tracking[c.id];

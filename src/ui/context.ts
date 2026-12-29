@@ -76,9 +76,9 @@ function initials(name: string): string {
   return parts.slice(0, 2).map((p) => [...p][0] ?? "").join("").toUpperCase() || "?";
 }
 
-export function avatar(ctx: Ctx, c: Pick<Contact, "slug" | "fullName">, size: "small" | "large" = "small"): HTMLElement {
+export function avatar(ctx: Ctx, c: Pick<Contact, "slug" | "fullName"> & { photo?: string }, size: "small" | "large" = "small"): HTMLElement {
   const fallback = (): HTMLElement => h("span", { class: `avatar ${size}`, "aria-hidden": "true" }, initials(c.fullName));
-  const url = c.slug ? ctx.store.state.dataset.photos[c.slug] : undefined;
+  const url = c.photo || (c.slug ? ctx.store.state.dataset.photos[c.slug] : undefined);
   if (!url) return fallback();
   const img = h("img", { class: `avatar ${size}`, src: url, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" });
   img.addEventListener("error", () => img.replaceWith(fallback()), { once: true });

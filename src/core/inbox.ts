@@ -192,7 +192,7 @@ export function sanitizeInbox(value: unknown): Record<string, InboxOverride> {
     const r = asRecord(raw);
     const status = asString(r.status, 40) as ConversationStatus;
     const at = asString(r.at, 40);
-    if (key.length <= 300 && CONVERSATION_STATUSES.includes(status) && at) out[key] = { status, at };
+    if (key.length <= 1500 && CONVERSATION_STATUSES.includes(status) && at) out[key] = { status, at };
   }
   return out;
 }

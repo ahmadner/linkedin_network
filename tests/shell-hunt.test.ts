@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { lastDataAt } from "../src/ui/context";
-import { fmtDateTime } from "../src/ui/dom";
+import { localStamp } from "../src/core/dates";
 import { arabicError } from "../src/ui/errors";
 import { addedLastYear } from "../src/ui/views/dashboard";
 import type { Contact } from "../src/core/types";
@@ -16,12 +16,12 @@ describe("app shell", () => {
     const zone = process.env.TZ;
     process.env.TZ = "Asia/Amman";
     try {
-      expect(fmtDateTime("2026-12-28T22:15:00.000Z")).toBe("2026-12-29 01:15");
+      expect(localStamp("2026-12-28T22:15:00.000Z")).toBe("2026-12-29 01:15");
     } finally {
       if (zone === undefined) delete process.env.TZ;
       else process.env.TZ = zone;
     }
-    expect(fmtDateTime("")).toBe("");
+    expect(localStamp("")).toBe("");
   });
 
   it("uses the newer of the last sync and the last export", () => {

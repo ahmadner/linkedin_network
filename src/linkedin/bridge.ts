@@ -117,6 +117,7 @@ async function pullAll<T>(part: "connections" | "messages" | "posts", onProgress
 export async function collectResult(job: JobStatus, onProgress: (label: string) => void): Promise<SyncPayload> {
   const connections = await pullAll<CollectedConnection>("connections", (d, t) => onProgress(`connections ${d}/${t}`));
   const messages = await pullAll<CollectedMessage>("messages", (d, t) => onProgress(`messages ${d}/${t}`));
+  if (connections.length < job.counts.connections || messages.length < job.counts.messages) throw new Error("The synced data was already taken by another page.");
   return sanitizeSyncPayload({ collectedAt: job.finishedAt || new Date().toISOString(), owner: job.owner, connections, messages, notes: job.notes });
 }
 

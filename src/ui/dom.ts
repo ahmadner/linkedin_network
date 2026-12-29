@@ -288,13 +288,6 @@ export function whenIdle(task: () => void): void {
   document.addEventListener("focusout", () => setTimeout(() => whenIdle(task), 0), { once: true });
 }
 
-export function fmtDateTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace("T", " ");
-  const two = (n: number): string => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
-}
-
 export function fmtNumber(n: number): string {
   return n.toLocaleString("en-US");
 }

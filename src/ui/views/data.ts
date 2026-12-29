@@ -17,7 +17,7 @@ import { confirmDialog } from "../confirm";
 import { append, download, fmtNumber, h, pickFiles } from "../dom";
 import { autoSyncControls } from "../autoSync";
 import { icon } from "../icons";
-import { localDay, localStamp } from "../localTime";
+import { localDay, localStamp } from "../../core/dates";
 import { detectSync, linkedinSync, runSync, stopSync, syncJobLine, syncRunning } from "../linkedinSync";
 
 let includeMessages = true;

@@ -8,7 +8,7 @@ import { analysisResult, runAnalysis, textDir, type AnalysisTarget } from "../an
 import { avatar, emptyState, exportLinks, type Ctx } from "../context";
 import { fmtNumber, h, replace } from "../dom";
 import { icon } from "../icons";
-import { localDay, localStamp, localTime } from "../localTime";
+import { localDay, localStamp, localTime } from "../../core/dates";
 import { autoSyncStatus } from "../autoSync";
 import { detectSync, linkedinSync, redetectSync, runSync, stopSync, syncJobLine, syncRunning } from "../linkedinSync";
 import { openContact } from "./contacts";
@@ -166,7 +166,7 @@ function analysisTarget(ctx: Ctx, conv: Conversation, find: Finder): AnalysisTar
   if (contact) return { key: contact.id, partner: contact, contact, history: conversationIndex(ctx.store.state.dataset).of(contact) };
   const names = conv.people.map(nameOf);
   return {
-    key: `conversation:${conv.key}`.slice(0, 300),
+    key: `conversation:${conv.key}`.slice(0, 1500),
     partner: { greetingName: names.length === 1 ? names[0]!.split(/\s+/)[0] ?? "" : names.join("، "), positionPrimary: "", positionClean: "", companyClean: "" },
     contact: null,
     history: conv.items.map((i) => i.message),

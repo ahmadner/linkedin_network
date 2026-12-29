@@ -3,11 +3,13 @@ import {
   type Length, type PostReview, type RewriteAction, type Tone,
 } from "../../ai/content";
 import {
-  copyDraft, dateChange, DRAFT_STATUSES, FORMAT_LABEL, foldPreview, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, LANG_LABEL, localDay, localStamp, MAX_IMAGE_COUNT, normalizeHashtag, POST_FORMATS, MAX_VERSIONS, POST_LIMIT, postChecks, publishText, readingSeconds, restoreDraftVersion, setDraftStatus, shareUrl, STATUS_LABEL, withVersion,
+  copyDraft, dateChange, DRAFT_STATUSES, FORMAT_LABEL, foldPreview, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, LANG_LABEL, MAX_IMAGE_COUNT, normalizeHashtag, POST_FORMATS, MAX_VERSIONS, POST_LIMIT, postChecks, publishText, readingSeconds, restoreDraftVersion, setDraftStatus, shareUrl, STATUS_LABEL, withVersion,
   type ContentLang, type ContentSettings, type Draft, type DraftVersion, type ImageAspect, type ImageQuality, type Slide,
 } from "../../core/content";
+import { localDay, localStamp } from "../../core/dates";
 import { imageBlob, imageExtension, imageUrl, removeImage } from "../../io/images";
 import type { AiConfig } from "../../ai/openai";
+import { isPressed } from "../afterPress";
 import { barFill } from "../charts";
 import { badge, runAi, type Ctx } from "../context";
 import { confirmDialog } from "../confirm";
@@ -38,17 +40,13 @@ function freshUi(draftId: string): EditorUi {
   return { draftId, expanded: false, mobile: true, hooks: [], review: null, note: "", tags: [], tone: "professional", length: "", details: "", headline: "", publishUrl: "", undo: null };
 }
 
-let pressed = false;
-document.addEventListener("pointerdown", () => (pressed = true), true);
-for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => (pressed = false), true);
-
 let emitting = false;
 
 export function emitSoon(ctx: Ctx): void {
   if (emitting) return;
   emitting = true;
   const run = (): void => {
-    const wait = pressed ? ["pointerup", "pointercancel"] : document.activeElement instanceof HTMLSelectElement ? ["focusout"] : [];
+    const wait = isPressed() ? ["pointerup", "pointercancel"] : document.activeElement instanceof HTMLSelectElement ? ["focusout"] : [];
     if (wait.length === 0) {
       emitting = false;
       ctx.store.emit();

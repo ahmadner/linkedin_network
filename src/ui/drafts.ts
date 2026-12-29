@@ -1,17 +1,13 @@
 import { artDirection, defaultLength, finalImagePrompt, freeDates, generateImage, suggestIdeas, weekdayIndex, writePost, type PostBrief, type SeriesContext, type SeriesPlan, type Tone, type WriteStage } from "../ai/content";
 import { isFatalError, mapLimit, type AiConfig } from "../ai/openai";
 import { draftTitle, newDraft, newId, withVersion, type ContentIdea, type ContentSeries, type Draft, type ImageMeta } from "../core/content";
+import { todayIso } from "../core/dates";
 import { base64Blob, prepareImage, storeImage } from "../io/images";
 import { aiErrorText, type Ctx } from "./context";
 import { fmtNumber } from "./dom";
 import { errorText } from "./errors";
 
 type Progress = (text: string) => void;
-
-export function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 export function findDraft(ctx: Ctx, id: string): Draft | undefined {
   return ctx.store.state.content.drafts.find((d) => d.id === id);
