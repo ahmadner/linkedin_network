@@ -1,4 +1,5 @@
-import { ProfileVoice, sentence } from "./messages";
+import { ProfileVoice, sentence, withArticle } from "./messages";
+import { isTwoWay } from "./opportunities";
 import type { Contact, Lang } from "./types";
 
 export type TemplateId = "referral" | "job_inquiry" | "advice" | "intro" | "thanks";
@@ -38,10 +39,6 @@ export class TemplateBuilder extends ProfileVoice {
     return { ar: this.render(id, c, extra, "ar"), en: this.render(id, c, extra, "en") };
   }
 
-  private targetRole(extra: TemplateExtra, lang: Lang): string {
-    return extra.jobTitle.trim() || (this.profile.me.target_roles[0] ?? "").trim() || this.myRole(lang);
-  }
-
   private jobLine(extra: TemplateExtra, lang: Lang): string {
     const link = extra.jobLink.trim();
     if (!link) return "";
@@ -70,33 +67,33 @@ export class TemplateBuilder extends ProfileVoice {
     const g = this.greeting(c.greetingName, lang);
     const company = c.companyClean;
     const at = this.atCompany(company, lang);
-    const role = this.targetRole(extra, lang);
+    const role = this.wantedRole(extra.jobTitle);
     const job = this.jobLine(extra, lang);
     const theirs = this.theirRolePhrase(c.positionPrimary || c.positionClean, company, lang);
-    const contacted = c.contactedBefore;
+    const contacted = isTwoWay(c);
 
     switch (id) {
       case "referral":
         return this.finish(ar
           ? [g, "", contacted ? "بتمنى تكون بخير، وشكرًا إنك دايمًا متعاون." : `شفت ${theirs}، وحبيت أتواصل معك بطلب صغير.`, "",
-            `بقدّم على دور ${role}${at}، وبحكم إنك جوا الشركة، إحالتك (Referral) بتفرق كثير.`, ...(job ? [job] : []), "",
+            `بقدّم على ${role ? `دور ${role}` : "وظيفة"}${at}، وبحكم إنك جوا الشركة، إحالتك (Referral) بتفرق كثير.`, ...(job ? [job] : []), "",
             ...this.aboutMe(lang), "",
             "إذا مرتاح لهالشي، ببعتلك السيرة وأي معلومة بتحتاجها عشان أسهّل عليك. وإذا مش مناسب، بفهم تمامًا.",
             ...this.end(lang, "شكرًا كثير على وقتك،", true)]
           : [g, "", contacted ? "I hope you are doing well, and thanks again for always being helpful." : `I came across ${theirs} and wanted to reach out with a small ask.`, "",
-            `I am applying for the ${role} role${at}, and a referral from someone inside would make a real difference.`, ...(job ? [job] : []), "",
+            `I am applying for ${role ? `the ${role}` : "a"} role${at}, and a referral from someone inside would make a real difference.`, ...(job ? [job] : []), "",
             ...this.aboutMe(lang), "",
             "If you are comfortable with it, I can send my CV and anything else that makes it easy for you. If not, I completely understand.",
             ...this.end(lang, "Thank you so much for your time,", true)]);
       case "job_inquiry":
         return this.finish(ar
           ? [g, "", `شفت ${theirs}، وحبيت أسألك سؤال سريع.`, "",
-            `بدور على فرصة كـ ${role}، وبتساءل إذا ${company ? `${company} أو فريقكم` : "فريقكم"} بيوظّف حاليًا أو قريبًا بهالمجال.`, ...(job ? [job] : []), "",
+            `بدور على فرصة ${role ? `كـ ${role}` : "مناسبة"}، وبتساءل إذا ${company ? `${company} أو فريقكم` : "فريقكم"} بيوظّف حاليًا أو قريبًا بهالمجال.`, ...(job ? [job] : []), "",
             ...this.aboutMe(lang), "",
             "إذا في شي مناسب، أو إذا في شخص أحسن أحكي معه، بكون ممتن لو تدلني.",
             ...this.end(lang, "شكرًا لوقتك،", true)]
           : [g, "", `I came across ${theirs} and wanted to ask a quick question.`, "",
-            `I am looking for a ${role} role, and I was wondering whether ${company ? `${company} or your team` : "your team"} is hiring in this area now or soon.`, ...(job ? [job] : []), "",
+            `I am looking for ${role ? withArticle(role) : "a suitable"} role, and I was wondering whether ${company ? `${company} or your team` : "your team"} is hiring in this area now or soon.`, ...(job ? [job] : []), "",
             ...this.aboutMe(lang), "",
             "If there is something suitable, or a better person for me to talk to, I would be grateful for a pointer.",
             ...this.end(lang, "Thanks for your time,", true)]);
@@ -104,11 +101,11 @@ export class TemplateBuilder extends ProfileVoice {
         return this.finish(ar
           ? [g, "", `شفت ${theirs}، وعندي فضول أعرف أكثر عن تجربتك.`, "",
             ...this.aboutMe(lang), "",
-            `بحب آخذ رأيك بخطوتي الجاية نحو دور ${role}${company ? `، وكيف الشغل${at} من جوا` : ""}. إذا عندك 15 دقيقة مكالمة هالأسبوع أو الجاي، بكون ممتن، وبمشي على الوقت الي بناسبك.`,
+            `بحب آخذ رأيك بخطوتي الجاية${role ? ` نحو دور ${role}` : ""}${company ? `، وكيف الشغل${at} من جوا` : ""}. إذا عندك 15 دقيقة مكالمة هالأسبوع أو الجاي، بكون ممتن، وبمشي على الوقت الي بناسبك.`,
             ...this.end(lang, "شكرًا مقدمًا،", false)]
           : [g, "", `I came across ${theirs} and I am curious to learn more about your experience.`, "",
             ...this.aboutMe(lang), "",
-            `I would value your view on my next step towards a ${role} role${company ? `, and what working${at} is like from the inside` : ""}. If you have 15 minutes for a call this week or next, I would be grateful, and I will work around your schedule.`,
+            `I would value your view on my next step${role ? ` towards ${withArticle(role)} role` : ""}${company ? `, and what working${at} is like from the inside` : ""}. If you have 15 minutes for a call this week or next, I would be grateful, and I will work around your schedule.`,
             ...this.end(lang, "Thanks in advance,", false)]);
       case "intro":
         return this.finish(ar

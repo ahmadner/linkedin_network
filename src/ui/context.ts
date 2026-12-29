@@ -3,9 +3,10 @@ import { isModelAccessError, OpenAiError, type AiConfig } from "../ai/openai";
 import { conversationIndex } from "../core/conversations";
 import { profileLink, threadUrl } from "../core/links";
 import { STATUS_AR } from "../core/tracking";
-import type { Contact } from "../core/types";
+import { todayIso } from "../core/dates";
+import type { Contact, Dataset } from "../core/types";
 import { rowsCsv, rowsWorkbook, XLSX_TYPE, type Column } from "../io/excel";
-import { download, h } from "./dom";
+import { download, h, markFocus, restoreFocus } from "./dom";
 import { errorText } from "./errors";
 import type { Store } from "./store";
 
@@ -31,7 +32,11 @@ export function createBusy(host: HTMLElement, toast: Ctx["toast"]): Ctx["busy"] 
     const status = h("p", { class: "busy-status" });
     const stop = onCancel ? h("button", { type: "button", class: "secondary", onclick: onCancel }, "إيقاف") : null;
     const overlay = h("div", { class: "busy", role: "status", "aria-live": "polite" }, h("div", { class: "busy-box" }, h("div", { class: "spinner" }), h("strong", {}, label), status, stop));
+    const page = [...(host.parentElement?.children ?? [])].filter((el): el is HTMLElement => el instanceof HTMLElement && el !== host && !el.hasAttribute("aria-live"));
+    const mark = host.childElementCount === 0 && host.parentElement ? markFocus(host.parentElement) : null;
     host.appendChild(overlay);
+    for (const el of page) el.inert = true;
+    stop?.focus();
     try {
       return await task((text) => (status.textContent = text));
     } catch (error) {
@@ -39,8 +44,16 @@ export function createBusy(host: HTMLElement, toast: Ctx["toast"]): Ctx["busy"] 
       return undefined;
     } finally {
       overlay.remove();
+      if (host.childElementCount === 0) {
+        for (const el of page) el.inert = false;
+        if (mark && host.parentElement) restoreFocus(host.parentElement, mark);
+      }
     }
   };
+}
+
+export function lastDataAt({ sync, importMeta }: Pick<Dataset, "sync" | "importMeta">): string {
+  return sync.lastSyncAt > importMeta.exportImportedAt ? sync.lastSyncAt : importMeta.exportImportedAt;
 }
 
 export function card(title: string, ...children: Array<Node | string | null | false>): HTMLElement {
@@ -63,9 +76,9 @@ function initials(name: string): string {
   return parts.slice(0, 2).map((p) => [...p][0] ?? "").join("").toUpperCase() || "?";
 }
 
-export function avatar(ctx: Ctx, c: Pick<Contact, "slug" | "fullName">, size: "small" | "large" = "small"): HTMLElement {
+export function avatar(ctx: Ctx, c: Pick<Contact, "slug" | "fullName"> & { photo?: string }, size: "small" | "large" = "small"): HTMLElement {
   const fallback = (): HTMLElement => h("span", { class: `avatar ${size}`, "aria-hidden": "true" }, initials(c.fullName));
-  const url = c.slug ? ctx.store.state.dataset.photos[c.slug] : undefined;
+  const url = c.photo || (c.slug ? ctx.store.state.dataset.photos[c.slug] : undefined);
   if (!url) return fallback();
   const img = h("img", { class: `avatar ${size}`, src: url, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" });
   img.addEventListener("error", () => img.replaceWith(fallback()), { once: true });
@@ -136,7 +149,7 @@ export function keepFallbackModel(ctx: Ctx, from: string, cfg: AiConfig): void {
 }
 
 export function exportLinks<T>(ctx: Ctx, name: string, cols: Array<Column<T>>, rows: () => T[]): HTMLElement {
-  const stamp = (): string => `${name}-${new Date().toISOString().slice(0, 10)}`;
+  const stamp = (): string => `${name}-${todayIso()}`;
   const csv = (): void => download(`${stamp()}.csv`, rowsCsv(cols, rows()), "text/csv;charset=utf-8");
   const xlsx = async (): Promise<void> => {
     const buffer = await ctx.busy("تجهيز ملف Excel…", () => rowsWorkbook(name, cols, rows()));

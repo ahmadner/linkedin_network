@@ -1,6 +1,6 @@
 import { analyzeConversation, type ConversationPartner } from "../ai/features";
 import { isStale, STAGE_LABEL, textDir, TONE_LABEL } from "../core/conversation";
-import { todayIso } from "../core/dates";
+import { localDay, todayIso } from "../core/dates";
 import type { Contact, StoredMessage } from "../core/types";
 import { badge, runAi, type Ctx } from "./context";
 import { copyText, h } from "./dom";
@@ -49,7 +49,7 @@ export function analysisResult(ctx: Ctx, target: AnalysisTarget): HTMLElement | 
       badge(STAGE_LABEL[result.stage], STAGE_TONE[result.stage] ?? ""),
       badge(`النبرة: ${TONE_LABEL[result.tone]}`, result.tone === "positive" ? "good" : result.tone === "negative" ? "bad" : ""),
       isStale(result, target.history) ? badge("في رسائل جديدة بعد التحليل", "warn") : null,
-      h("span", { class: "muted small" }, `${result.generatedAt.slice(0, 10)} · ${result.model}`),
+      h("span", { class: "muted small" }, `${localDay(result.generatedAt)} · ${result.model}`),
     ),
     result.summary_ar ? h("p", {}, result.summary_ar) : null,
     result.next_step_ar ? h("p", { class: "advice" }, h("strong", {}, "الخطوة الجاية: "), result.next_step_ar) : null,

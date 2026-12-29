@@ -366,6 +366,7 @@ button.kpi:hover:not(:disabled) { background: var(--surface); border-color: var(
 .bulk { display: flex; justify-content: space-between; align-items: center; gap: var(--space-4) var(--space-6); flex-wrap: wrap; padding: var(--space-3) var(--space-5); background: var(--accent-soft); border-radius: var(--radius); border: 1px solid var(--border); }
 .bulk-count { display: inline-flex; align-items: baseline; gap: var(--space-4); flex-wrap: wrap; }
 .bulk-actions { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-6); align-items: center; }
+.bulk-actions > .row { min-inline-size: 0; flex-wrap: wrap; }
 .bulk select { max-inline-size: 15rem; }
 
 .scroll { overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); max-inline-size: 100%; }
@@ -409,6 +410,7 @@ input.short { inline-size: 8rem; }
 .drawer-backdrop { position: absolute; inset: 0; background: var(--scrim); }
 .drawer { position: relative; inline-size: min(620px, 100vw); block-size: 100%; background: var(--surface); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; outline: none; animation: slide-in .18s ease-out; }
 @keyframes slide-in { from { transform: translateX(-24px); opacity: .4; } }
+.settled .drawer { animation: none; }
 @media (prefers-reduced-motion: reduce) { .drawer { animation: none; } }
 .drawer-head { padding: var(--space-6) var(--space-7) 0; border-block-end: 1px solid var(--border); display: grid; gap: var(--space-5); background: var(--surface); }
 .drawer-top { display: flex; justify-content: space-between; gap: var(--space-3); align-items: flex-start; }

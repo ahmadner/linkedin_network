@@ -1,9 +1,10 @@
 import { textDir } from "../../core/conversation";
 import { conversationIndex } from "../../core/conversations";
-import { localDay, localTime, todayIso } from "../../core/dates";
+import { localDay, localStamp, localTime, todayIso } from "../../core/dates";
 import { activeOverride, conversations, CONVERSATION_STATUS_LABEL, CONVERSATION_STATUSES, MESSAGE_STATUS_LABEL, statusOf, type Conversation, type ConversationStatus, type InboxItem, type MessageStatus } from "../../core/inbox";
+import { searchKey } from "../../core/search";
 import { greetingName, personKey } from "../../core/text";
-import type { Contact, Party } from "../../core/types";
+import type { Contact, Dataset, Party } from "../../core/types";
 import { INBOX_COLUMNS } from "../../io/excel";
 import { analysisResult, runAnalysis, type AnalysisTarget } from "../analysis";
 import { avatar, emptyState, exportLinks, type Ctx } from "../context";
@@ -27,10 +28,6 @@ const view = { q: "", filter: "" as Filter, selected: "", shown: LIST_STEP, olde
 
 type Finder = (conv: Conversation) => Contact | null;
 
-function stamp(iso: string): string {
-  return `${localDay(iso)} ${localTime(iso)}`.trim();
-}
-
 function shortDate(iso: string): string {
   const day = localDay(iso);
   return (day === todayIso() && localTime(iso)) || day;
@@ -41,7 +38,7 @@ function syncCard(ctx: Ctx, rerender: () => void): HTMLElement {
   const state = linkedinSync.state;
   const running = syncRunning();
   const start = (): Promise<void> => runSync(ctx, rerender, { messages: true, photos: false, maxConversations: 3000 });
-  const last = sync.lastSyncAt ? `آخر مزامنة: ${stamp(sync.lastSyncAt)}` : "ما في مزامنة لسا. أول مزامنة بتسحب كل الرسائل، فالأفضل ترفع الـ Export أول.";
+  const last = sync.lastSyncAt ? `آخر مزامنة: ${localStamp(sync.lastSyncAt)}` : "ما في مزامنة لسا. أول مزامنة بتسحب كل الرسائل، فالأفضل ترفع الـ Export أول.";
   return h("section", { class: "card inbox-sync" },
     h("div", { class: "status-ext" },
       h("span", { class: `status-dot ${state}` }),
@@ -65,15 +62,15 @@ function syncCard(ctx: Ctx, rerender: () => void): HTMLElement {
   );
 }
 
-function contactFinder(ctx: Ctx): Finder {
+export function contactFinder(contacts: Contact[], dataset: Dataset): Finder {
   const bySlug = new Map<string, Contact>();
   const byName = new Map<string, Contact | null>();
-  for (const c of ctx.store.analysis.contacts) {
+  for (const c of contacts) {
     if (c.slug) bySlug.set(c.slug, c);
     const key = personKey(c.fullName);
     if (key) byName.set(key, byName.has(key) ? null : c);
   }
-  const index = conversationIndex(ctx.store.state.dataset);
+  const index = conversationIndex(dataset);
   return (conv) => {
     const [person, ...others] = conv.people;
     if (!person || others.length > 0) return null;
@@ -82,6 +79,18 @@ function contactFinder(ctx: Ctx): Finder {
     const named = byName.get(personKey(person.name));
     return named && index.of(named).includes(conv.last) ? named : null;
   };
+}
+
+const searchKeys = new WeakMap<Conversation, string>();
+
+export function conversationMatches(conv: Conversation, query: string): boolean {
+  const raw = query.trim().toLowerCase();
+  if (!raw || conv.search.includes(raw)) return true;
+  const needle = searchKey(query);
+  if (!needle) return false;
+  let key = searchKeys.get(conv);
+  if (key === undefined) searchKeys.set(conv, key = searchKey(conv.search));
+  return key.includes(needle);
 }
 
 function openConv(key: string): void {
@@ -162,7 +171,7 @@ function conversationRow(ctx: Ctx, conv: Conversation, rerender: () => void): HT
 function analysisTarget(ctx: Ctx, conv: Conversation, find: Finder): AnalysisTarget {
   const contact = find(conv);
   const history = conv.items.map((i) => i.message);
-  const key = `conversation:${conv.key}`.slice(0, 300);
+  const key = `conversation:${conv.key}`.slice(0, 1500);
   if (contact) {
     const onlyThread = conversationIndex(ctx.store.state.dataset).of(contact).length === history.length;
     return { key: onlyThread ? contact.id : key, partner: contact, contact, history };
@@ -271,7 +280,7 @@ export function renderMessages(ctx: Ctx, rerender: () => void): HTMLElement {
   if (!ctx.store.hasData && ctx.store.state.dataset.messages.length === 0) return h("div", { class: "view" }, sync, emptyState("ما في بيانات لسا", "ارفع ملف الـ Export من LinkedIn أو اعمل مزامنة من الإضافة، وبعدها بتطلع كل محادثاتك هون.", ["روح لصفحة البيانات", () => ctx.go("data")]));
 
   const all = conversations(ctx.store.state.dataset.messages);
-  const find = contactFinder(ctx);
+  const find = contactFinder(ctx.store.analysis.contacts, ctx.store.state.dataset);
   const overrides = ctx.store.state.inbox;
   const statuses = new Map(all.map((c) => [c.key, statusOf(c, overrides)]));
   const counts: Record<Filter, number> = { "": all.length, awaiting_me: 0, awaiting_them: 0, done: 0 };
@@ -284,8 +293,7 @@ export function renderMessages(ctx: Ctx, rerender: () => void): HTMLElement {
   let filtered: Conversation[] = [];
 
   const draw = (): void => {
-    const needle = view.q.trim().toLowerCase();
-    filtered = all.filter((c) => (!view.filter || statuses.get(c.key) === view.filter) && (!needle || c.search.includes(needle)));
+    filtered = all.filter((c) => (!view.filter || statuses.get(c.key) === view.filter) && conversationMatches(c, view.q));
     summary.textContent = filtered.length === all.length ? `${fmtNumber(all.length)} محادثة` : `${fmtNumber(filtered.length)} من ${fmtNumber(all.length)} محادثة`;
     if (filtered.length === 0) {
       replace(listHost, h("li", { class: "empty-line" }, h("p", {}, all.length === 0 ? "ما في رسائل لسا. اعمل مزامنة أو ارفع ملف الـ Export." : "ما في محادثات بهالبحث أو الحالة.")));

@@ -35,7 +35,7 @@ describe("conversation index", () => {
     const analysis = { messageCount: 3, lastMessageAt: "2026-11-03T10:00:00Z" } as Parameters<typeof isStale>[0];
     expect(isStale(analysis, history)).toBe(false);
     expect(isStale(analysis, history.slice(0, 2))).toBe(true);
-    expect(isStale({ ...analysis, messageCount: 1, lastMessageAt: "2026-11-03T10:00:00.500Z" }, history)).toBe(false);
+    expect(isStale({ ...analysis, lastMessageAt: "2026-11-03T10:00:00.500Z" }, history)).toBe(false);
   });
 
   it("reads the direction from most of the text, not from one word", () => {
@@ -68,7 +68,7 @@ describe("conversation analysis", () => {
     await analyzeConversation(partner, defaultProfile(), [messages[0]!, group], cfg, "2026-11-27");
     const body = JSON.parse(String(fetched.mock.calls[0]![1].body)) as { messages: Array<{ content: string }> };
     const input = JSON.parse(body.messages[1]!.content) as { conversation: Array<{ from: string }> };
-    expect(input.conversation.map((m) => m.from)).toEqual(["me", "Lina Haddad"]);
+    expect(input.conversation.map((m) => m.from)).toEqual(["me", "Lina"]);
   });
 
   it("keeps only allowed labels and falls back to who wrote last", async () => {

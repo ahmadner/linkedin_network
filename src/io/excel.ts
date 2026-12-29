@@ -1,5 +1,5 @@
 import type { Worksheet } from "exceljs";
-import { localDay, localTime } from "../core/dates";
+import { localStamp } from "../core/dates";
 import { MESSAGE_STATUS_LABEL, type InboxItem } from "../core/inbox";
 import type { Analysis, CompanyRow, Contact, MessageSet, Profile } from "../core/types";
 import { STATUSES, REPLIED_VALUES } from "../core/tracking";
@@ -105,7 +105,7 @@ export const COMPANY_COLUMNS: Array<Column<CompanyRow>> = [
 export const CONTACT_EXPORT_COLUMNS: Array<Column<Contact>> = [...CONNECTION_COLUMNS, ...MESSAGE_COLUMNS.slice(8)];
 
 export const INBOX_COLUMNS: Array<Column<InboxItem>> = [
-  ["Date", (i) => `${localDay(i.message.at)} ${localTime(i.message.at)}`.trim(), 18],
+  ["Date", (i) => localStamp(i.message.at), 18],
   ["Direction", (i) => (i.message.outgoing ? "Sent" : "Received"), 11],
   ["Status", (i) => MESSAGE_STATUS_LABEL[i.status], 16],
   ["People", (i) => i.counterpart.map((p) => p.name || p.slug).join(", "), 28],
@@ -309,7 +309,7 @@ function cellText(value: unknown): string {
   return value === null || value === undefined ? "" : String(value);
 }
 
-export async function readTrackingWorkbook(buffer: ArrayBuffer): Promise<ImportResult<Map<string, TrackingValues>>> {
+export async function readTrackingWorkbook(buffer: ArrayBuffer, ids?: ReadonlyMap<string, string>): Promise<ImportResult<Map<string, TrackingValues>>> {
   const { default: ExcelJS } = await import("exceljs");
   const wb = new ExcelJS.Workbook();
   try {
@@ -324,7 +324,7 @@ export async function readTrackingWorkbook(buffer: ArrayBuffer): Promise<ImportR
   const header = read(1).map((v) => v.trim());
   const rows: string[][] = [];
   for (let n = 2; n <= ws.rowCount; n += 1) rows.push(read(n));
-  return parseTrackingRows(header, rows);
+  return parseTrackingRows(header, rows, ids);
 }
 
 export async function trackingTemplateWorkbook(contacts: Contact[]): Promise<ArrayBuffer> {

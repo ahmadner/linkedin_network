@@ -56,27 +56,26 @@ export function parseDate(value: string, dayFirst = true): string | null {
   return null;
 }
 
-const pad = (n: number): string => String(n).padStart(2, "0");
-
-function localDate(at: string): Date | null {
-  if (!at.includes("T")) return null;
-  const d = new Date(at);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-export function localDay(at: string): string {
-  const d = localDate(at);
-  return d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : at.slice(0, 10);
-}
-
-export function localTime(at: string): string {
-  const d = localDate(at);
-  return d ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : "";
-}
-
 export function todayIso(): string {
   const now = new Date();
   return iso(now.getFullYear(), now.getMonth() + 1, now.getDate()) ?? now.toISOString().slice(0, 10);
+}
+
+export function localDay(at: string): string {
+  if (at.length <= 10) return at;
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return at.slice(0, 10);
+  return iso(d.getFullYear(), d.getMonth() + 1, d.getDate()) ?? at.slice(0, 10);
+}
+
+export function localTime(at: string): string {
+  const d = new Date(at);
+  if (at.length <= 10 || Number.isNaN(d.getTime())) return at.slice(11, 16);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function localStamp(at: string): string {
+  return [localDay(at), localTime(at)].filter(Boolean).join(" ");
 }
 
 export function daysBetween(from: string, to: string): number {

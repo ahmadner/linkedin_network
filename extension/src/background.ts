@@ -4,7 +4,7 @@ import {
 } from "./linkedin";
 import type { BridgedRequest, CollectedConnection, CollectedMessage, ErrorResponse, JobStatus, Request, SyncOptions, SyncSince } from "./protocol";
 import { allConnections, clearCollected, count, loadJob, loadPostsJob, page, putConnections, putMessages, saveJob } from "./store";
-import { companyTargets, dayBefore, messagesSinceMs, sanitizeOptions, sanitizeSince } from "./options";
+import { companyTargets, dayBefore, HOUR_MS, messagesSinceMs, sanitizeOptions, sanitizeSince, withUnread } from "./options";
 import { OUTBOX_ALARM, outboxStatus, processOutbox, readCandidates, startOutbox, stopOutbox } from "./outbox";
 import { cancelPosts, POSTS_ALARM, runPostsJob, startPosts } from "./postsSync";
 import { AuthError, closeTabs, FEED_URL, isFatal, linkedinTab as sharedLinkedinTab, messengerQueryNames, openTab as openSharedTab, pageRequest, resourceUrls, sleep, StopError } from "./tab";
@@ -21,15 +21,17 @@ const QUERY_ATTEMPTS = 4;
 const RECENT_CATEGORIES = ["PRIMARY_INBOX", "SECONDARY_INBOX"];
 const ALL_CATEGORIES = [...RECENT_CATEGORIES, "INMAIL", "ARCHIVED"];
 const COMPANY_BATCH = 20;
+const COMPANY_RETRY_BATCH = 5;
 const MAX_COMPANY_FAILURES = 3;
 const GRAPHQL_PATTERN = "https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql*";
 
 let running = false;
 let cancelRequested = false;
+let starting: Promise<unknown> = Promise.resolve();
 
 const politeDelay = (): Promise<void> => sleep(1200 + Math.random() * 1300);
 const now = (): string => new Date().toISOString();
-const pageFetch = (tabId: number, url: string): Promise<unknown> => pageRequest(tabId, url, { stop: () => cancelRequested });
+const pageFetch = (tabId: number, url: string): Promise<unknown> => pageRequest(tabId, url, { stop: () => cancelRequested, owner: "sync" });
 const openTab = (url: string): Promise<number> => openSharedTab(url, "sync");
 const linkedinTab = (url: string): Promise<number> => sharedLinkedinTab(url, "sync");
 
@@ -65,23 +67,28 @@ async function syncConnections(job: JobStatus, tabId: number): Promise<void> {
   for (let pages = 0; pages < MAX_CONNECTION_PAGES; pages += 1) {
     let items: CollectedConnection[] = [];
     if (endpoint < 0) {
+      let answered = false;
       for (let i = 0; i < CONNECTION_ENDPOINTS.length; i += 1) {
         try {
           items = parseConnections(await pageFetch(tabId, CONNECTION_ENDPOINTS[i]!(job.cursor.connectionsStart)));
+          answered = true;
         } catch (error) {
           if (isFatal(error)) throw error;
           continue;
         }
-        if (items.length > 0 || i === CONNECTION_ENDPOINTS.length - 1) {
+        if (items.length > 0) {
           endpoint = i;
           break;
         }
       }
-      if (endpoint < 0) throw new Error("LinkedIn connection endpoints did not answer. LinkedIn may have changed them.");
+      if (!answered) throw new Error("LinkedIn connection endpoints did not answer. LinkedIn may have changed them.");
     } else {
       items = parseConnections(await pageFetch(tabId, CONNECTION_ENDPOINTS[endpoint]!(job.cursor.connectionsStart)));
     }
-    if (items.length === 0) return;
+    if (items.length === 0) {
+      if (job.cursor.connectionsStart === 0) note(job, "LinkedIn returned no connections, so people were not updated.");
+      return;
+    }
     await putConnections(items);
     job.counts.connections = await count("connections");
     job.cursor.connectionsStart += items.length;
@@ -93,32 +100,43 @@ async function syncConnections(job: JobStatus, tabId: number): Promise<void> {
   note(job, "Stopped connections after the safety page limit");
 }
 
+async function readCompanyBatch(tabId: number, batch: CollectedConnection[]): Promise<number> {
+  const found = parseCurrentCompanies(await pageFetch(tabId, companiesUrl(batch.map((c) => c.memberId))));
+  const read = batch.flatMap((c) => {
+    const companies = found.get(c.memberId);
+    return companies ? [{ ...c, companies }] : [];
+  });
+  if (read.length === 0) throw new Error("LinkedIn returned no work history");
+  await putConnections(read);
+  return batch.length - read.length;
+}
+
 async function readCompanies(job: JobStatus, tabId: number): Promise<boolean> {
   const targets = companyTargets(await allConnections(), job.since);
   let failures = 0;
   let skipped = 0;
-  for (let i = job.cursor.companyIndex ?? 0; i < targets.length; i += COMPANY_BATCH) {
-    const batch = targets.slice(i, i + COMPANY_BATCH);
+  for (;;) {
+    const index = job.cursor.companyIndex ?? 0;
+    const retry = job.cursor.retryCompanies ?? [];
+    const retrying = index >= targets.length;
+    const retryIds = retry.slice(0, COMPANY_RETRY_BATCH);
+    const batch = retrying ? targets.filter((c) => retryIds.includes(c.memberId)) : targets.slice(index, index + COMPANY_BATCH);
+    if (batch.length === 0) break;
     try {
-      const found = parseCurrentCompanies(await pageFetch(tabId, companiesUrl(batch.map((c) => c.memberId))));
-      const read = batch.flatMap((c) => {
-        const companies = found.get(c.memberId);
-        return companies ? [{ ...c, companies }] : [];
-      });
-      if (read.length === 0) throw new Error("LinkedIn returned no work history");
-      await putConnections(read);
+      skipped += await readCompanyBatch(tabId, batch);
       failures = 0;
-      skipped += batch.length - read.length;
     } catch (error) {
       if (isFatal(error) && !(error instanceof AuthError)) throw error;
       failures += 1;
-      skipped += batch.length;
       if (failures >= MAX_COMPANY_FAILURES || error instanceof AuthError) {
         note(job, `Current companies were not fully read: ${error instanceof Error ? error.message : String(error)}. People were still synced.`);
         return false;
       }
+      if (retrying) skipped += batch.length;
+      else job.cursor.retryCompanies = [...retry, ...batch.map((c) => c.memberId)];
     }
-    job.cursor.companyIndex = i + COMPANY_BATCH;
+    if (retrying) job.cursor.retryCompanies = retry.slice(COMPANY_RETRY_BATCH);
+    else job.cursor.companyIndex = index + COMPANY_BATCH;
     await save(job);
     await politeDelay();
   }
@@ -133,7 +151,7 @@ async function loadConversations(): Promise<ParsedConversation[]> {
 
 async function storedQueryIds(): Promise<QueryIds> {
   const stored = (await chrome.storage.local.get("queryIds")).queryIds as Partial<QueryIds> | undefined;
-  return { conversations: stored?.conversations ?? "", messages: stored?.messages ?? "" };
+  return findGraphqlUrls([stored?.conversations ?? "", stored?.messages ?? ""]);
 }
 
 async function rememberQueryIds(found: QueryIds): Promise<QueryIds> {
@@ -190,9 +208,11 @@ async function keepConversationPage(job: JobStatus, conversations: Map<string, P
   return items;
 }
 
-async function startThreads(job: JobStatus): Promise<void> {
+async function startThreads(job: JobStatus, allCategories: boolean): Promise<void> {
   job.phase = "messages";
   job.cursor.conversationIndex = 0;
+  job.cursor.retryThreads = [];
+  job.cursor.allCategories = allCategories;
   await save(job);
 }
 
@@ -214,13 +234,13 @@ async function readCategories(job: JobStatus, tabId: number, queries: MessengerQ
     }
     if (seen.size >= job.options.maxConversations) note(job, `Stopped at ${job.options.maxConversations} conversations`);
   }
-  await startThreads(job);
+  await startThreads(job, sinceMs === 0);
 }
 
 async function syncByQueries(job: JobStatus, tabId: number, queries: MessengerQueries, sinceMs: number): Promise<void> {
   if (job.phase !== "messages") await readCategories(job, tabId, queries, sinceMs);
-  const complete = await readThreads(job, sinceMs, (urn) => graphql(tabId, threadPageUrl(queries, urn)));
-  job.history = sinceMs === 0 && complete;
+  await readThreads(job, sinceMs, (urn) => graphql(tabId, threadPageUrl(queries, urn)));
+  job.history = sinceMs === 0 && job.cursor.allCategories === true;
 }
 
 async function syncWithQueries(job: JobStatus, sinceMs: number): Promise<boolean> {
@@ -255,12 +275,13 @@ async function syncWithQueries(job: JobStatus, sinceMs: number): Promise<boolean
 async function readConversations(job: JobStatus, tabId: number, ids: QueryIds, sinceMs: number): Promise<void> {
   job.phase = "conversations";
   const conversations = new Map((await loadConversations()).map((c) => [c.urn, c]));
+  const seen = new Set<string>();
   let before = job.cursor.conversationsBefore;
   while (conversations.size < job.options.maxConversations) {
     const body = await pageFetch(tabId, conversationsPageUrl(ids.conversations, before));
-    const known = new Set(conversations.keys());
     const pageItems = await keepConversationPage(job, conversations, body, sinceMs);
-    const fresh = pageItems.filter((c) => !known.has(c.urn));
+    const fresh = pageItems.filter((c) => !seen.has(c.urn));
+    for (const c of pageItems) seen.add(c.urn);
     const oldest = pageItems[pageItems.length - 1]?.lastActivityAt ?? 0;
     if (oldest === 0 || oldest <= sinceMs) break;
     if (fresh.length === 0) {
@@ -273,48 +294,67 @@ async function readConversations(job: JobStatus, tabId: number, ids: QueryIds, s
     await politeDelay();
   }
   if (conversations.size >= job.options.maxConversations) note(job, `Stopped at ${job.options.maxConversations} conversations`);
-  await startThreads(job);
+  await startThreads(job, false);
 }
 
-async function readThreads(job: JobStatus, sinceMs: number, fetchThread: (conversationUrn: string) => Promise<unknown>): Promise<boolean> {
+async function readThreads(job: JobStatus, sinceMs: number, fetchThread: (conversationUrn: string) => Promise<unknown>): Promise<void> {
   const changed = (await loadConversations()).filter((c) => c.lastActivityAt > sinceMs);
   const byUrn = new Map(changed.map((c) => [c.urn, c]));
+  const lost: string[] = [];
+  let read = 0;
   let failures = 0;
-  let skipped = 0;
-  for (let i = job.cursor.conversationIndex; i < changed.length; i += 1) {
-    const conv = changed[i]!;
+  for (;;) {
+    const index = job.cursor.conversationIndex;
+    const retry = job.cursor.retryThreads ?? [];
+    const retrying = index >= changed.length;
+    const urn = retrying ? retry[0] : changed[index]!.urn;
+    if (!urn) break;
+    let failure = "";
     try {
-      const items: CollectedMessage[] = parseMessages(await fetchThread(conv.urn), byUrn, job.owner, conv.urn).filter((m) => Date.parse(m.at) > sinceMs);
+      const items: CollectedMessage[] = parseMessages(await fetchThread(urn), byUrn, job.owner, urn).filter((m) => Date.parse(m.at) > sinceMs);
       if (items.length > 0) await putMessages(items);
+      read += 1;
       failures = 0;
     } catch (error) {
       if (isFatal(error)) throw error;
+      failure = error instanceof Error ? error.message : String(error);
       failures += 1;
-      skipped += 1;
-      if (failures >= MAX_THREAD_FAILURES) {
-        note(job, `Stopped reading full threads after ${MAX_THREAD_FAILURES} failed requests in a row (${error instanceof Error ? error.message : String(error)}). The latest message of each conversation was still saved.`);
-        return false;
-      }
+      if (retrying) lost.push(urn);
+      else job.cursor.retryThreads = [...retry, urn];
     }
-    job.cursor.conversationIndex = i + 1;
+    if (retrying) job.cursor.retryThreads = retry.slice(1);
+    else job.cursor.conversationIndex = index + 1;
+    const last = retrying && retry.length === 1;
+    if (failure && (failures >= MAX_THREAD_FAILURES || (last && read === 0))) {
+      job.cursor.retryThreads = [...lost, ...(job.cursor.retryThreads ?? [])];
+      await save(job);
+      throw new Error(`full threads failed ${failures} times in a row (${failure})`);
+    }
+    if (index + 1 === changed.length) failures = 0;
     job.counts.messages = await count("messages");
     await save(job);
     await politeDelay();
   }
-  if (skipped > 0) note(job, `${skipped} conversations could not be read in full and were skipped.`);
-  return true;
+  if (lost.length > 0) note(job, `${lost.length} conversations could not be read in full and were skipped.`);
 }
 
 async function syncMessages(job: JobStatus): Promise<void> {
-  const sinceMs = messagesSinceMs(job.since.newestMessageAt, job.options.quick === true);
-  if (await syncWithQueries(job, sinceMs)) return;
+  const { messagesFrom } = await chrome.storage.local.get("messagesFrom");
+  const sinceMs = withUnread(messagesSinceMs(job.since.newestMessageAt, job.options.quick === true), Number(messagesFrom) || 0, Date.now());
+  const nextFrom = Date.parse(job.startedAt) - HOUR_MS;
+  job.messagesFrom = sinceMs || nextFrom;
+  if (await readMessages(job, sinceMs)) job.messagesFrom = nextFrom;
+}
+
+async function readMessages(job: JobStatus, sinceMs: number): Promise<boolean> {
+  if (await syncWithQueries(job, sinceMs)) return true;
   let tabId = await linkedinTab(MESSAGING_URL);
   await sleep(4000);
   let ids = await discoverQueryIds(tabId);
   if (!ids.conversations || !ids.messages) ({ tabId, ids } = await freshQueryIds(false));
   if (!ids.conversations) {
     note(job, "Message history was not read: LinkedIn messaging did not load in the background tab. Open linkedin.com/messaging once in this browser, then sync again.");
-    return;
+    return false;
   }
 
   if (job.phase !== "messages") {
@@ -332,22 +372,22 @@ async function syncMessages(job: JobStatus): Promise<void> {
 
   if (!ids.messages) {
     note(job, "Only the latest message of each conversation was read. Open any conversation on linkedin.com/messaging, then sync again for full threads.");
-    return;
+    return false;
   }
   await readThreads(job, sinceMs, (urn) => pageFetch(tabId, messagesUrl(ids.messages, urn)));
+  return true;
 }
 
 async function runJob(): Promise<void> {
-  if (running) return;
   const job = await loadJob();
-  if (!job || job.state !== "running") return;
+  if (running || !job || job.state !== "running") return;
   running = true;
-  cancelRequested = false;
   try {
     const tabId = await linkedinTab(FEED_URL);
     if (job.phase === "starting" || job.phase === "profile") {
       job.phase = "profile";
       job.owner = parseMe(await pageFetch(tabId, `${VOYAGER}/me`));
+      if (!job.owner.slug && !job.owner.memberId) throw new Error("Could not read your own LinkedIn profile");
       job.phase = "connections";
       await save(job);
     }
@@ -377,10 +417,13 @@ async function runJob(): Promise<void> {
     job.state = error instanceof StopError ? "cancelled" : "error";
     job.error = error instanceof StopError ? "" : error instanceof Error ? error.message : String(error);
   } finally {
-    running = false;
-    await save(job);
-    if (job.state !== "running") await closeTabs("sync");
-    if (job.state !== "running") await chrome.alarms.clear(ALARM);
+    try {
+      await save(job);
+      await closeTabs("sync");
+      await chrome.alarms.clear(ALARM);
+    } finally {
+      running = false;
+    }
   }
 }
 
@@ -388,19 +431,32 @@ function sameSince(a: SyncSince, b: SyncSince): boolean {
   return a.newestConnectionAt === b.newestConnectionAt && a.newestMessageAt === b.newestMessageAt && a.companies?.all === b.companies?.all;
 }
 
-function resumable(previous: JobStatus | null, since: SyncSince): previous is JobStatus {
+function resumable(previous: JobStatus | null, since: SyncSince, options: SyncOptions): previous is JobStatus {
   if (!previous || previous.state === "done" || !sameSince(previous.since, since)) return false;
+  if (options.photos && !previous.options.photos) return false;
   if (previous.state === "running") return true;
   return Date.now() - Date.parse(previous.updatedAt) < RESUME_WINDOW_MS;
 }
 
-async function start(since: SyncSince, options: SyncOptions): Promise<JobStatus> {
+function start(since: SyncSince, options: SyncOptions): Promise<JobStatus> {
+  const job = starting.then(() => begin(since, options));
+  starting = job.catch(() => undefined);
+  return job;
+}
+
+async function begin(since: SyncSince, options: SyncOptions): Promise<JobStatus> {
   const previous = await loadJob();
+  const resume = resumable(previous, since, options);
+  if (running) {
+    if (!resume) throw new Error("A sync is already running");
+    cancelRequested = false;
+    return previous;
+  }
+  cancelRequested = false;
   let job: JobStatus;
-  if (resumable(previous, since)) {
+  if (resume) {
     job = { ...previous, state: "running", error: "", options };
   } else {
-    if (running) throw new Error("A sync is already running");
     await clearCollected();
     await chrome.storage.local.remove("conversations");
     job = newJob(since, options);
@@ -425,6 +481,8 @@ async function handle(request: Request): Promise<unknown> {
       if (job && job.state === "running" && !running) {
         job.state = "cancelled";
         await save(job);
+        await closeTabs("sync");
+        await chrome.alarms.clear(ALARM);
       }
       return { ok: true, job };
     }
@@ -440,9 +498,13 @@ async function handle(request: Request): Promise<unknown> {
       return { ok: true, job: await loadPostsJob() };
     case "posts-cancel":
       return { ok: true, job: await cancelPosts() };
-    case "clear":
+    case "clear": {
+      const job = await loadJob();
+      if (job?.state === "running") return { ok: true };
+      if (job?.state === "done" && job.messagesFrom) await chrome.storage.local.set({ messagesFrom: job.messagesFrom });
       await clearCollected();
       return { ok: true };
+    }
     case "outbox-start":
       await startOutbox(request.kind === "invite" ? "invite" : "message", request.items);
       return outboxStatus();
@@ -510,8 +572,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === POSTS_ALARM) void runPostsJob();
 });
 
-chrome.runtime.onStartup.addListener(() => {
-  void runJob();
-  void processOutbox();
-  void runPostsJob();
-});
+async function resumeJobs(): Promise<void> {
+  const wake = (name: string): Promise<void> => chrome.alarms.create(name, { periodInMinutes: 0.5 });
+  if ((await loadJob())?.state === "running") await wake(ALARM);
+  if ((await loadPostsJob())?.state === "running") await wake(POSTS_ALARM);
+  if ((await outboxStatus()).job?.state === "running") await wake(OUTBOX_ALARM);
+  await runJob();
+}
+
+chrome.runtime.onStartup.addListener(() => void resumeJobs());
+chrome.runtime.onInstalled.addListener(() => void resumeJobs());

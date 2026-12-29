@@ -17,11 +17,25 @@ const THEME = {
   accent: "#2f80ed",
 };
 
+function breakWord(g: CanvasRenderingContext2D, word: string, max: number): string[] {
+  if (g.measureText(word).width <= max) return [word];
+  const parts: string[] = [];
+  let part = "";
+  for (const { segment } of new Intl.Segmenter().segment(word)) {
+    if (part && g.measureText(part + segment).width > max) {
+      parts.push(part);
+      part = "";
+    }
+    part += segment;
+  }
+  return [...parts, part];
+}
+
 function wrap(g: CanvasRenderingContext2D, text: string, max: number): string[] {
   const lines: string[] = [];
   for (const paragraph of text.split("\n")) {
     let line = "";
-    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+    for (const word of paragraph.split(/\s+/).filter(Boolean).flatMap((w) => breakWord(g, w, max))) {
       const next = line ? `${line} ${word}` : word;
       if (g.measureText(next).width <= max || !line) line = next;
       else {
@@ -34,11 +48,15 @@ function wrap(g: CanvasRenderingContext2D, text: string, max: number): string[] 
   return lines;
 }
 
-function fit(g: CanvasRenderingContext2D, text: string, weight: number, start: number, min: number, maxWidth: number, maxHeight: number): { lines: string[]; size: number } {
+function fit(g: CanvasRenderingContext2D, text: string, weight: number, start: number, min: number, maxWidth: number, maxHeight: number, leading: number): { lines: string[]; size: number } {
   for (let size = start; ; size -= 4) {
     g.font = `${weight} ${size}px ${FONT}`;
     const lines = wrap(g, text, maxWidth);
-    if (lines.length * size * 1.35 <= maxHeight || size <= min) return { lines, size };
+    if (lines.length * size * leading <= maxHeight) return { lines, size };
+    if (size > min) continue;
+    const kept = lines.slice(0, Math.max(1, Math.floor(maxHeight / (size * leading))));
+    kept[kept.length - 1] += "…";
+    return { lines: kept, size };
   }
 }
 
@@ -56,7 +74,7 @@ function drawSlide(g: CanvasRenderingContext2D, slide: Slide, index: number, tot
   g.fillStyle = THEME.accent;
   g.fillRect(rtl ? WIDTH - PAD - 120 : PAD, PAD, 120, 12);
 
-  const title = fit(g, slide.title, 800, edge ? 88 : 68, 40, textWidth, edge ? 560 : 360);
+  const title = fit(g, slide.title, 800, edge ? 88 : 68, 32, textWidth, edge ? 560 : 360, 1.35);
   g.fillStyle = edge ? THEME.darkText : THEME.lightText;
   let y = edge ? 300 : PAD + 80;
   for (const line of title.lines) {
@@ -65,7 +83,7 @@ function drawSlide(g: CanvasRenderingContext2D, slide: Slide, index: number, tot
   }
   if (slide.body) {
     y += 40;
-    const body = fit(g, slide.body, 400, edge ? 44 : 48, 28, textWidth, HEIGHT - y - 220);
+    const body = fit(g, slide.body, 400, edge ? 44 : 48, 20, textWidth, HEIGHT - y - 170, 1.4);
     g.fillStyle = edge ? THEME.darkMuted : THEME.lightMuted;
     for (const line of body.lines) {
       g.fillText(line, x, y);
