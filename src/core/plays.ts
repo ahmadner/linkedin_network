@@ -1,6 +1,6 @@
 import { ProfileVoice, sentence, withArticle } from "./messages";
 import { isTwoWay, type PlayKind } from "./opportunities";
-import { companyKey } from "./text";
+import { companyIndex } from "./companies";
 import type { Contact, Goal, Lang } from "./types";
 
 export interface PlayBrief {
@@ -41,7 +41,7 @@ export function playPurpose(kind: PlayKind, goal: Goal): string {
 }
 
 export function roleAt(c: Contact, company: string): string {
-  const elsewhere = company !== "" && c.companyKey !== "" && companyKey(company) !== c.companyKey;
+  const elsewhere = company !== "" && c.companyKey !== "" && companyIndex([...c.companyAliases, company]).keyOf(company) !== c.companyKey;
   return elsewhere ? "" : c.positionPrimary || c.positionClean;
 }
 

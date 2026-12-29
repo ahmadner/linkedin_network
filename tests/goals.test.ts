@@ -11,7 +11,7 @@ const TODAY = "2026-12-29";
 function person(id: string, patch: Partial<Omit<Contact, "history">> & { history?: Partial<ContactHistory> } = {}): Contact {
   const companyKey = patch.companyKey ?? "acme";
   return {
-    id, idx: 0, fullName: id, greetingName: id, slug: id, profileUrl: "", companyClean: "Acme", companyKey, companyKeys: [companyKey], industry: "Software & IT Services",
+    id, idx: 0, fullName: id, greetingName: id, slug: id, profileUrl: "", companyClean: "Acme", companyKey, companyKeys: [companyKey], companyAliases: [companyKey], industry: "Software & IT Services",
     positionPrimary: "Backend Developer", positionClean: "", function: "Engineering & Software", bucket: "B", score: 50, isRecruiter: false, isDecisionMaker: false,
     daysSinceContact: null, connectedDate: null, contactedBefore: false, historyMatch: "", mode: "cold", archetypeLabel: "",
     tracking: { status: "Not started", dateSent: "", replied: "", nextStep: "", notes: "", tags: [] },
@@ -21,7 +21,7 @@ function person(id: string, patch: Partial<Omit<Contact, "history">> & { history
 }
 
 function company(key: string, name: string): CompanyRow {
-  return { key, name, industry: "Software & IT Services", count: 1, bestScore: 50, avgScore: 50, topSeniority: "", topContact: "", topRole: "", hasRecruiter: false, decisionMakers: 0, functions: "", emails: 0 };
+  return { key, name, industry: "Software & IT Services", aliases: [], count: 1, bestScore: 50, avgScore: 50, topSeniority: "", topContact: "", topRole: "", hasRecruiter: false, decisionMakers: 0, functions: "", emails: 0 };
 }
 
 function incoming(id: string, at: string, who: string, conversationId = `2-${who}`): StoredMessage {
@@ -74,6 +74,11 @@ describe("company plans", () => {
     const text = new PlayWriter(profile()).build({ kind: "direct", person: both, target: null, company: "Acme" });
     expect(text.en).toContain("your work at Acme");
     expect(text.en).not.toContain("Backend Developer");
+  });
+
+  it("keeps the role when the company is written in another language", () => {
+    const zain = person("z", { companyKey: "zain", companyAliases: ["Zain", "زين"] });
+    expect(new PlayWriter(profile()).build({ kind: "direct", person: zain, target: null, company: "زين" }).en).toContain("Backend Developer");
   });
 
   it("does not ask someone who still owes me an answer from this month", () => {

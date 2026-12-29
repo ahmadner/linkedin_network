@@ -57,23 +57,23 @@ function lowerSet(values: string[]): Set<string> {
   return new Set(values.map((v) => String(v).trim().toLowerCase()).filter(Boolean));
 }
 
-function companySet(values: string[]): Set<string> {
+function companySet(values: string[], keyOf: (name: string) => string): Set<string> {
   const out = lowerSet(values);
   for (const v of values) {
-    const key = companyKey(String(v));
+    const key = keyOf(String(v));
     if (key) out.add(key);
   }
   return out;
 }
 
-export function prepareTargeting(targeting: Targeting): PreparedTargeting {
+export function prepareTargeting(targeting: Targeting, keyOf: (name: string) => string = companyKey): PreparedTargeting {
   return {
     weights: { ...DEFAULT_WEIGHTS, ...targeting.weights },
     buckets: { ...DEFAULT_BUCKETS, ...targeting.buckets },
     functions: lowerSet(targeting.target_functions),
     industries: lowerSet(targeting.target_industries),
-    companies: companySet(targeting.target_companies),
-    excluded: companySet(targeting.excluded_companies),
+    companies: companySet(targeting.target_companies, keyOf),
+    excluded: companySet(targeting.excluded_companies, keyOf),
   };
 }
 
