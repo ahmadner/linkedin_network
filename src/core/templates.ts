@@ -75,12 +75,12 @@ export class TemplateBuilder extends ProfileVoice {
     switch (id) {
       case "referral":
         return this.finish(ar
-          ? [g, "", contacted ? "بتمنى تكون بخير، وشكرًا إنك دايمًا متعاون." : `شفت ${theirs}، وحبيت أتواصل معك بطلب صغير.`, "",
+          ? [g, "", contacted ? "بتمنى تكون بخير، وحبيت أتواصل معك بطلب صغير." : `شفت ${theirs}، وحبيت أتواصل معك بطلب صغير.`, "",
             `بقدّم على ${role ? `دور ${role}` : "وظيفة"}${at}، وبحكم إنك جوا الشركة، إحالتك (Referral) بتفرق كثير.`, ...(job ? [job] : []), "",
             ...this.aboutMe(lang), "",
             "إذا مرتاح لهالشي، ببعتلك السيرة وأي معلومة بتحتاجها عشان أسهّل عليك. وإذا مش مناسب، بفهم تمامًا.",
             ...this.end(lang, "شكرًا كثير على وقتك،", true)]
-          : [g, "", contacted ? "I hope you are doing well, and thanks again for always being helpful." : `I came across ${theirs} and wanted to reach out with a small ask.`, "",
+          : [g, "", contacted ? "I hope you are doing well. I have a small ask." : `I came across ${theirs} and wanted to reach out with a small ask.`, "",
             `I am applying for ${role ? `the ${role}` : "a"} role${at}, and a referral from someone inside would make a real difference.`, ...(job ? [job] : []), "",
             ...this.aboutMe(lang), "",
             "If you are comfortable with it, I can send my CV and anything else that makes it easy for you. If not, I completely understand.",

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OutboxDraft, OutboxItem, OutboxJob } from "../extension/src/protocol";
-import { sentTracking, unsentDrafts } from "../src/core/outreach";
+import { sentTracking } from "../src/core/outreach";
+import { unsentDrafts } from "../src/core/sendQueue";
 import { newTracking } from "../src/core/pipeline";
 
 const ME = "ACoAAME0000000000000";

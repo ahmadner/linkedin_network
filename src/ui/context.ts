@@ -1,5 +1,5 @@
 import { getApiKey } from "../ai/key";
-import { isModelAccessError, OpenAiError, type AiConfig } from "../ai/openai";
+import { isModelAccessError, isScopeError, OpenAiError, type AiConfig } from "../ai/openai";
 import { conversationIndex } from "../core/conversations";
 import { profileLink, threadUrl } from "../core/links";
 import { STATUS_AR } from "../core/tracking";
@@ -148,7 +148,9 @@ export function noData(ctx: Ctx): HTMLElement {
 
 export function aiErrorText(error: unknown, model: string): string {
   if (error instanceof DOMException && error.name === "AbortError") return "وقّفت الشغل. اللي خلص قبل الإيقاف انحفظ.";
-  if (isModelAccessError(error)) return `حسابك ما بيقدر يستخدم الموديل ${model}. بعض الموديلات بدها توثيق للمنظمة على OpenAI، فاختار موديل ثاني من صفحة الذكاء الاصطناعي.`;
+  if (isScopeError(error)) return errorText(error);
+  if (isModelAccessError(error) && error.model.includes("image")) return `حسابك ما بيقدر يستخدم موديل الصور ${error.model}. ممكن بدّه توثيق للمنظمة على OpenAI (platform.openai.com ← Settings ← Organization).`;
+  if (isModelAccessError(error)) return `حسابك ما بيقدر يستخدم الموديل ${error.model || model}. بعض الموديلات بدها توثيق للمنظمة على OpenAI، فاختار موديل ثاني من صفحة الذكاء الاصطناعي.`;
   if (error instanceof OpenAiError && error.status === 401) return "مفتاح OpenAI غلط أو انلغى. حط مفتاح جديد من صفحة الذكاء الاصطناعي.";
   if (error instanceof OpenAiError && error.code === "insufficient_quota") return "رصيد OpenAI خلص. اشحن الحساب من platform.openai.com وجرّب مرة ثانية.";
   if (error instanceof OpenAiError && error.status === 429) return "OpenAI طلب نخفف الطلبات. استنى دقيقة وجرّب مرة ثانية.";

@@ -18,7 +18,7 @@ import { renderData } from "./ui/views/data";
 import { renderHome } from "./ui/views/home";
 import { renderMessages } from "./ui/views/messages";
 import { renderOpportunities } from "./ui/views/opportunities";
-import { renderOutreach } from "./ui/views/outreach";
+import { renderOutreach, watchOutbox } from "./ui/views/outreach";
 import { renderProfile } from "./ui/views/profile";
 import { renderQuality } from "./ui/views/quality";
 
@@ -294,7 +294,13 @@ function start(root: HTMLElement, store: Store): void {
   );
   render();
   startAutoSync(ctx, refreshSync);
+  watchOutbox(ctx, refreshOutreach);
+}
+
+function refuseFrame(): void {
+  replace(document.body, h("p", { class: "loading" }, h("a", { href: location.href, target: "_blank", rel: "noopener noreferrer" }, "افتح الأداة بتبويب لحالها")));
 }
 
 applyTheme();
-void boot();
+if (window.top === window.self) void boot();
+else refuseFrame();

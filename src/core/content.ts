@@ -159,17 +159,17 @@ export interface ContentState {
   postsSyncedAt: string;
 }
 
-export const DEFAULT_IMAGE_MODEL = "gpt-image-2";
-export const IMAGE_MODELS = ["gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-1.5", "gpt-image-1-mini"];
+export const DEFAULT_IMAGE_MODEL = "gpt-image-2.6-flare";
+export const IMAGE_MODELS = [DEFAULT_IMAGE_MODEL, "gpt-image-2.6-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"];
 export const IMAGE_QUALITIES: ImageQuality[] = ["low", "medium", "high"];
 export const IMAGE_ASPECTS: ImageAspect[] = ["portrait", "square", "landscape"];
 export const MAX_IMAGE_COUNT = 4;
 const IMAGE_MODEL_ID = /^(gpt-image|chatgpt-image)-[\w.-]{1,40}$/;
-const RETIRED_IMAGE_MODELS = new Set(["gpt-image-1"]);
+const RETIRED_IMAGE_MODEL = /^gpt-image-(1|1\.5|1-mini|2)(-\d{4}-\d{2}-\d{2})?$/;
 
 export function imageModelId(value: unknown): string {
   const id = typeof value === "string" ? value.trim() : "";
-  return IMAGE_MODEL_ID.test(id) && !RETIRED_IMAGE_MODELS.has(id) ? id : DEFAULT_IMAGE_MODEL;
+  return IMAGE_MODEL_ID.test(id) && !RETIRED_IMAGE_MODEL.test(id) ? id : DEFAULT_IMAGE_MODEL;
 }
 
 export function defaultImageSettings(): Pick<ContentSettings, "imageModel" | "imageQuality" | "imageStyle" | "imageAspect" | "imageCount" | "brandColors"> {
@@ -252,6 +252,11 @@ export function restoreDraftVersion(draft: Draft, index: number): Draft {
   const versions = draft.versions.filter((_, i) => i !== index);
   if (draft.text.trim() && draft.text !== version.text) versions.push({ at: new Date().toISOString(), text: draft.text, source: "restore" });
   return { ...draft, text: version.text, versions: versions.slice(-MAX_VERSIONS), updatedAt: new Date().toISOString() };
+}
+
+export function isBlankDraft(d: Draft): boolean {
+  return ![d.title, d.text, d.notes, d.imageId, d.imagePrompt, d.imageText, d.pollQuestion].some((v) => v.trim())
+    && d.versions.length === 0 && d.hashtags.length === 0 && d.slides.length === 0 && d.pollOptions.length === 0;
 }
 
 export function draftTitle(d: Pick<Draft, "title" | "text">): string {

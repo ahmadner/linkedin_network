@@ -10,12 +10,9 @@ import { confirmDialog } from "../confirm";
 import { field, fmtNumber, h } from "../dom";
 
 const MODELS: Array<[string, string]> = [
-  [DEFAULT_MODEL, "سريع ورخيص، وما بدّه توثيق (الافتراضي)"],
-  ["gpt-4.1", "أدق، وأغلى"],
-  ["gpt-4o-mini", "الأرخص"],
-  ["gpt-4o", "قوي، وأغلى"],
-  ["gpt-5-mini", "ممكن يحتاج توثيق للمنظمة"],
-  ["gpt-5", "ممكن يحتاج توثيق للمنظمة"],
+  [DEFAULT_MODEL, "سريع والأرخص (الافتراضي)"],
+  ["gpt-6.1-terra", "كتابة أقوى، وأغلى"],
+  ["gpt-6.2-sol", "الأقوى، والأغلى"],
 ];
 let controller: AbortController | null = null;
 
@@ -57,6 +54,11 @@ export function renderAi(ctx: Ctx): HTMLElement {
   const options = MODELS.some(([id]) => id === state.ai.model) ? MODELS : [...MODELS, [state.ai.model, ""] as [string, string]];
   const model = h("select", {}, options.map(([id, note]) => h("option", { value: id, selected: id === state.ai.model }, note ? `${id}: ${note}` : id)));
   model.addEventListener("change", () => ctx.store.update((s) => (s.ai.model = model.value), { recompute: false, emit: false }));
+
+  remember.addEventListener("change", () => {
+    const saved = getApiKey();
+    if (saved) setApiKey(saved, remember.checked);
+  });
 
   const saveKey = (): boolean => {
     const value = keyInput.value.trim();

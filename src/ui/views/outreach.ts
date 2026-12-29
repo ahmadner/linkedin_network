@@ -1,28 +1,26 @@
-import type { Candidate, OutboxDraft, OutboxItem, OutboxKind, OutboxResponse } from "../../../extension/src/protocol";
+import type { OutboxDraft, OutboxItem, OutboxKind, OutboxResponse } from "../../../extension/src/protocol";
 import { conversationIndex } from "../../core/conversations";
 import { profileLink, threadUrl } from "../../core/links";
-import { INVITE_NOTE_LIMIT, MAX_BATCH, newCandidates, peopleSearchUrl, personalize, sentTracking, unsentDrafts } from "../../core/outreach";
+import { INVITE_NOTE_LIMIT, MAX_BATCH, newCandidates, peopleSearchUrl, personalize, sentTracking } from "../../core/outreach";
+import { candidateId, emptyQueue, invitedKeys, MAX_CANDIDATES, parseQueue, unsentDrafts, type InviteDraft, type MessageDraft, type SendQueue } from "../../core/sendQueue";
 import type { Contact, Tracking } from "../../core/types";
 import { outboxCancel, outboxStart, outboxStatus, searchCandidates } from "../../linkedin/bridge";
-import { avatar, badge, linkedinLinks, type Ctx } from "../context";
+import { ago, avatar, badge, linkedinLinks, type Ctx } from "../context";
 import { copyText, fmtNumber, h, whenIdle } from "../dom";
 import { arabicError, errorText } from "../errors";
 
-interface MessageDraft {
-  key: string;
-  slug: string;
-  name: string;
-  text: string;
-}
+const QUEUE_KEY = "lnt.outreach.queue";
 
-interface InviteDraft extends Candidate {
-  selected: boolean;
+function loadQueue(): SendQueue {
+  try {
+    return parseQueue(localStorage.getItem(QUEUE_KEY));
+  } catch {
+    return emptyQueue();
+  }
 }
 
 const view = {
-  messages: [] as MessageDraft[],
-  candidates: [] as InviteDraft[],
-  note: "",
+  ...loadQueue(),
   search: null as string | null,
   confirmMessages: false,
   confirmInvites: false,
@@ -34,6 +32,7 @@ const view = {
 };
 
 const RECHECK_MS = 60_000;
+const RECENT_DAYS = 3;
 
 const applied = new Set<string>();
 let poller: ReturnType<typeof setInterval> | undefined;
@@ -41,8 +40,21 @@ let renderQueued = false;
 
 const ITEM_STATE: Record<OutboxItem["state"], [string, string]> = { pending: ["بالانتظار", ""], sent: ["انبعتت", "good"], failed: ["فشلت", "bad"] };
 
-function itemError(message: string): string {
-  return /did not confirm/i.test(message) ? "LinkedIn ما أكّد الإرسال، فممكن تكون وصلت. تأكد على LinkedIn قبل ما تبعت مرة ثانية." : arabicError(message);
+function setQueue(patch: Partial<SendQueue>): void {
+  Object.assign(view, patch);
+  const { messages, candidates, note } = view;
+  try {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify({ messages, candidates, note } satisfies SendQueue));
+  } catch {
+    return;
+  }
+}
+
+export async function clearQueue(): Promise<void> {
+  if (view.status?.job?.state === "running") view.status = await outboxCancel().catch(() => view.status);
+  setQueue(emptyQueue());
+  view.confirmMessages = false;
+  view.confirmInvites = false;
 }
 
 export function queueMessages(ctx: Ctx, items: Array<{ contact: Contact; text: string }>): void {
@@ -59,6 +71,7 @@ export function queueMessages(ctx: Ctx, items: Array<{ contact: Contact; text: s
       added += 1;
     }
   }
+  setQueue({ messages: view.messages });
   view.confirmMessages = false;
   view.tab = "message";
   const skipped = items.length - added;
@@ -83,12 +96,10 @@ function markSent(ctx: Ctx, status: OutboxResponse): void {
 function settle(status: OutboxResponse): void {
   const job = status.job;
   if (!job || job.state === "running") return;
-  if (job.kind === "message") {
-    view.messages = unsentDrafts(view.messages, job.items);
-    return;
-  }
-  const sent = new Set(job.items.filter((i) => i.state === "sent").map((i) => i.key));
-  view.candidates = view.candidates.filter((c) => !sent.has(c.memberId || c.slug));
+  const invited = invitedKeys(job);
+  const messages = job.kind === "message" ? unsentDrafts(view.messages, job.items) : view.messages;
+  const candidates = view.candidates.filter((c) => !invited.has(candidateId(c)));
+  if (messages.length !== view.messages.length || candidates.length !== view.candidates.length) setQueue({ messages, candidates });
 }
 
 function renderWhenIdle(rerender: () => void): void {
@@ -119,6 +130,10 @@ async function refresh(ctx: Ctx, rerender: () => void): Promise<void> {
       renderWhenIdle(rerender);
     }
   }
+}
+
+export function watchOutbox(ctx: Ctx, rerender: () => void): void {
+  if (view.checkedAt === 0) void refresh(ctx, rerender);
 }
 
 function startPolling(ctx: Ctx, rerender: () => void): void {
@@ -209,10 +224,10 @@ function jobCard(ctx: Ctx, rerender: () => void, kind: OutboxKind): HTMLElement 
       h("span", {}, `${fmtNumber(sent)} من ${fmtNumber(job.items.length)} انبعتوا${next}`),
       running ? h("button", { type: "button", class: "secondary", onclick: () => void stop(ctx, rerender) }, "إيقاف") : null,
     ),
-    job.error ? h("p", { class: "error-text" }, itemError(job.error)) : null,
+    job.error ? h("p", { class: "error-text" }, arabicError(job.error)) : null,
     h("ul", { class: "outbox-items" }, job.items.map((i) => h("li", {},
       badge(ITEM_STATE[i.state][0], ITEM_STATE[i.state][1]), " ", h("span", { dir: "auto" }, i.name || i.slug || i.memberId),
-      i.error ? h("small", { class: "muted" }, ` · ${itemError(i.error)}`) : null,
+      i.error ? h("small", { class: "muted" }, ` · ${arabicError(i.error)}`) : null,
     ))),
   );
 }
@@ -228,6 +243,10 @@ function beingSent(d: MessageDraft): boolean {
   return job?.state === "running" && job.kind === "message" && job.items.some((i) => i.key === d.key && i.state !== "failed" && i.text === d.text.trim());
 }
 
+function recentlySent(contact: Contact | undefined): contact is Contact {
+  return contact?.history.lastDirection === "me -> them" && contact.daysSinceContact !== null && contact.daysSinceContact <= RECENT_DAYS;
+}
+
 function messageRow(ctx: Ctx, d: MessageDraft, rerender: () => void): HTMLElement {
   const contact = ctx.store.analysis.contacts.find((c) => c.id === d.key);
   const locked = beingSent(d);
@@ -236,6 +255,7 @@ function messageRow(ctx: Ctx, d: MessageDraft, rerender: () => void): HTMLElemen
   const count = h("span", { class: "count" }, String(d.text.length));
   area.addEventListener("input", () => {
     d.text = area.value;
+    setQueue({});
     count.textContent = String(area.value.length);
   });
   const copyOpen = async (): Promise<void> => {
@@ -244,7 +264,7 @@ function messageRow(ctx: Ctx, d: MessageDraft, rerender: () => void): HTMLElemen
     if (target) window.open(target, "_blank", "noopener,noreferrer");
   };
   const remove = (): void => {
-    view.messages = view.messages.filter((m) => m !== d);
+    setQueue({ messages: view.messages.filter((m) => m !== d) });
     rerender();
   };
   return h("li", { class: "draft" },
@@ -252,6 +272,7 @@ function messageRow(ctx: Ctx, d: MessageDraft, rerender: () => void): HTMLElemen
       h("span", { class: "person" }, contact ? avatar(ctx, contact) : null, h("strong", { dir: "auto" }, d.name)),
       contact ? linkedinLinks(ctx, contact, true) : null,
       count,
+      !locked && recentlySent(contact) ? badge(`آخر رسالة منك: ${ago(contact.daysSinceContact)}`, "warn") : null,
       h("button", { type: "button", class: "link", onclick: () => void copyOpen() }, "انسخ وافتح"),
       h("button", { type: "button", class: "link", disabled: locked, onclick: remove }, "شيل"),
     ),
@@ -276,14 +297,14 @@ function messagesCard(ctx: Ctx, rerender: () => void): HTMLElement {
         h("button", { type: "button", class: "secondary small", onclick: () => ctx.go("contacts") }, "روح لجهات الاتصال"))
       : h("ul", { class: "drafts" }, view.messages.map((d) => messageRow(ctx, d, rerender))),
     view.messages.length > 0 ? h("div", {},
-      view.messages.length > left && ready ? h("p", { class: "muted small" }, `باقيلك ${fmtNumber(left)} رسالة اليوم، فالباقي بضل بالقائمة.`) : null,
+      view.messages.length > left && ready ? h("p", { class: "muted small" }, `باقيلك ${fmtNumber(left)} رسالة ضمن الحد الآمن، فالباقي بضل بالقائمة.`) : null,
       confirmBox(view.confirmMessages, "راجعت كل رسالة وبدي أبعتهم من حسابي", (v) => {
         view.confirmMessages = v;
         rerender();
       }),
       h("div", { class: "row" },
         h("button", { type: "button", disabled: !ready || running || !view.confirmMessages || left === 0, onclick: send }, `ابعت ${fmtNumber(Math.min(view.messages.length, left))} رسالة`),
-        h("button", { type: "button", class: "secondary", disabled: view.messages.some(beingSent), onclick: () => { view.messages = []; rerender(); } }, "فضّي القائمة"),
+        h("button", { type: "button", class: "secondary", disabled: view.messages.some(beingSent), onclick: () => { setQueue({ messages: [] }); rerender(); } }, "فضّي القائمة"),
       ),
     ) : null,
   );
@@ -298,14 +319,18 @@ function invitesCard(ctx: Ctx, rerender: () => void): HTMLElement {
   const location = ctx.store.state.profile.me.location.split(",")[0]?.trim() ?? "";
   const keywords = (): string => view.search ?? [role, location].filter(Boolean).join(" ");
 
-  const known = new Set(ctx.store.analysis.contacts.map((c) => c.slug).filter(Boolean));
+  const known = (): Set<string> => new Set([
+    ...ctx.store.analysis.contacts.map((c) => c.slug),
+    ...ctx.store.state.dataset.invitations.filter((i) => i.outgoing).map((i) => i.counterpart.slug),
+    ...invitedKeys(view.status?.job),
+  ].filter(Boolean));
   const pull = async (): Promise<void> => {
     try {
       const result = await searchCandidates();
-      const fresh = newCandidates(result.candidates, known);
-      const have = new Set(view.candidates.map((c) => c.memberId || c.slug));
-      const added = fresh.filter((c) => !have.has(c.memberId || c.slug)).map((c): InviteDraft => ({ ...c, selected: true }));
-      view.candidates = [...view.candidates, ...added].slice(0, MAX_BATCH * 2);
+      const fresh = newCandidates(result.candidates, known());
+      const have = new Set(view.candidates.map(candidateId));
+      const added = fresh.filter((c) => !have.has(candidateId(c))).slice(0, Math.max(0, MAX_CANDIDATES - have.size)).map((c): InviteDraft => ({ ...c, selected: true }));
+      setQueue({ candidates: [...view.candidates, ...added] });
       view.confirmInvites = false;
       ctx.toast(`لقيت ${fmtNumber(result.candidates.length)} شخص بالصفحة، انضاف منهم ${fmtNumber(added.length)} جديد. روح للصفحة الجاية بالبحث واسحب مرة ثانية إذا بدك أكثر.`);
       rerender();
@@ -314,7 +339,7 @@ function invitesCard(ctx: Ctx, rerender: () => void): HTMLElement {
     }
   };
   const send = (): void => {
-    const items = chosen.map((c): OutboxDraft => ({ key: c.memberId || c.slug, kind: "invite", slug: c.slug, memberId: c.memberId, name: c.name, text: personalize(view.note, c.name) }));
+    const items = chosen.map((c): OutboxDraft => ({ key: candidateId(c), kind: "invite", slug: c.slug, memberId: c.memberId, name: c.name, text: personalize(view.note, c.name) }));
     void start(ctx, rerender, "invite", items);
   };
 
@@ -324,7 +349,7 @@ function invitesCard(ctx: Ctx, rerender: () => void): HTMLElement {
   note.value = view.note;
   const noteCount = h("span", { class: view.note.length > INVITE_NOTE_LIMIT ? "count over" : "count" }, `${view.note.length}/${INVITE_NOTE_LIMIT}`);
   note.addEventListener("input", () => {
-    view.note = note.value;
+    setQueue({ note: note.value });
     noteCount.textContent = `${note.value.length}/${INVITE_NOTE_LIMIT}`;
     noteCount.className = note.value.length > INVITE_NOTE_LIMIT ? "count over" : "count";
     showNote();
@@ -361,10 +386,11 @@ function invitesCard(ctx: Ctx, rerender: () => void): HTMLElement {
       const box = h("input", { type: "checkbox", checked: c.selected, "aria-label": c.name });
       box.addEventListener("change", () => {
         c.selected = box.checked;
+        setQueue({});
         view.confirmInvites = false;
         rerender();
       });
-      const url = c.slug ? `https://www.linkedin.com/in/${c.slug}` : `https://www.linkedin.com/in/${c.memberId}`;
+      const url = `https://www.linkedin.com/in/${c.slug || c.memberId}`;
       return h("li", { class: "draft" },
         h("label", { class: "row tight wrap" }, box,
           h("strong", { dir: "auto" }, c.name), c.degree ? badge(c.degree) : null,
@@ -376,14 +402,14 @@ function invitesCard(ctx: Ctx, rerender: () => void): HTMLElement {
     })),
     view.candidates.length > 0 ? h("div", {},
       longNote,
-      chosen.length > left && ready ? h("p", { class: "muted small" }, `باقيلك ${fmtNumber(left)} طلب اليوم، فالباقي بضل بالقائمة.`) : null,
+      chosen.length > left && ready ? h("p", { class: "muted small" }, `باقيلك ${fmtNumber(left)} طلب ضمن الحد الآمن، فالباقي بضل بالقائمة.`) : null,
       confirmBox(view.confirmInvites, "راجعت القائمة والنوت وبدي أبعت الطلبات من حسابي", (v) => {
         view.confirmInvites = v;
         rerender();
       }),
       h("div", { class: "row" },
         sendButton,
-        h("button", { type: "button", class: "secondary", onclick: () => { view.candidates = []; rerender(); } }, "فضّي القائمة"),
+        h("button", { type: "button", class: "secondary", onclick: () => { setQueue({ candidates: [] }); rerender(); } }, "فضّي القائمة"),
       ),
     ) : null,
   );

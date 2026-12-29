@@ -6,11 +6,11 @@ import { asNumber, asRecord, asString, asStringList } from "../core/profile";
 import type { Profile } from "../core/types";
 import { EDITOR_RUBRIC, FACTS_RULE, FORMAT_RULES, LANGUAGE_RULE, POST_PLAYBOOK, VISUAL_RULES } from "./craft";
 import { myFacts, NAME_RULE } from "./features";
-import { chatJson, isFatalError, isModelAccessError, OpenAiError, postJson, type AiConfig } from "./openai";
+import { chatJson, isModelAccessError, OpenAiError, postJson, type AiConfig } from "./openai";
 
 export type Tone = "professional" | "friendly" | "story" | "bold" | "educational" | "humble";
 export type Length = "short" | "medium" | "long";
-export type RewriteAction = "improve" | "shorten" | "lengthen" | "tone" | "translate" | "cta" | "proofread" | "emoji" | "format" | "repurpose";
+export type RewriteAction = "improve" | "shorten" | "lengthen" | "tone" | "cta" | "proofread" | "emoji" | "format" | "repurpose";
 
 export const TONE_LABEL: Record<Tone, string> = { professional: "مهني", friendly: "ودّي", story: "قصة", bold: "جريء", educational: "تعليمي", humble: "متواضع" };
 const TONE_DIRECTION: Record<Tone, string> = {
@@ -45,18 +45,16 @@ export const IMAGE_STYLES: Record<string, ImageStyle> = {
 export const DEFAULT_IMAGE_STYLE = "editorial";
 
 export const IMAGE_MODEL_LABEL: Record<string, string> = {
-  "gpt-image-2": "GPT Image 2 (الأفضل بشكل عام)",
-  "gpt-image-2.5-sunburst": "GPT Image 2.5 Sunburst (أدق تفاصيل، أبطأ)",
-  "gpt-image-2.5-flare": "GPT Image 2.5 Flare (أسرع)",
-  "gpt-image-1.5": "GPT Image 1.5",
-  "gpt-image-1-mini": "GPT Image 1 mini (أرخص)",
+  "gpt-image-2.6-flare": "GPT Image 2.6 Flare (سريع، الأنسب لأغلب المنشورات)",
+  "gpt-image-2.6-sunburst": "GPT Image 2.6 Sunburst (أدق تفاصيل، أبطأ)",
+  "gpt-image-2.5-flare": "GPT Image 2.5 Flare",
+  "gpt-image-2.5-sunburst": "GPT Image 2.5 Sunburst",
 };
 
 const QUALITY_COST: Record<ImageQuality, number> = { low: 0.015, medium: 0.05, high: 0.17 };
 
-export function imageCostHint(model: string, quality: ImageQuality, count: number): number {
-  const factor = model.includes("mini") ? 0.3 : model.includes("sunburst") ? 1.4 : 1;
-  return Math.round(QUALITY_COST[quality] * factor * Math.max(1, count) * 100) / 100;
+export function imageCostHint(quality: ImageQuality, count: number): number {
+  return Math.round(QUALITY_COST[quality] * Math.max(1, count) * 100) / 100;
 }
 
 export function imageStyle(key: string): ImageStyle {
@@ -185,6 +183,7 @@ export interface PostBrief {
   tone: Tone;
   length: Length;
   details: string;
+  current?: string;
   series?: SeriesContext | undefined;
 }
 
@@ -224,6 +223,7 @@ interface PostBlueprint {
 }
 
 const SERIES_RULE = "If brief.series is given, this post is one part of a connected series: say naturally which part it is (for example 'الجزء 2 من سلسلة …' or 'Part 2 of …'), follow this part's angle, build on the previous parts without repeating them (a short callback is fine), stay consistent with the series theme and arc, and when a next part exists end with a short teaser for it.";
+const CURRENT_RULE = "If brief.current_post is given, the user wants that post written again: keep its topic, message, true facts and personal details, and improve everything else.";
 const LENGTH_RULE = "Respect the length in brief.length and never go over 2900 characters.";
 const POST_JSON = "title (short internal title in Arabic), text (the post, without hashtags), hashtags (3 to 5), slides (array of objects with title and body, only for carousel, otherwise empty), poll_question and poll_options (only for poll, otherwise empty)";
 
@@ -235,6 +235,7 @@ const BLUEPRINT_SYSTEM = [
   "Every beat must hold a concrete detail: a real step, tool, technique, trade-off, mistake, scene or fact from the input. A beat without a concrete detail is not allowed.",
   FACTS_RULE,
   "If brief.details_from_user is given, it is the most important input: build the post around it.",
+  CURRENT_RULE,
   "If brief.series is given, plan this part's angle inside the series: build on the previous parts without repeating them, and set up the next part.",
   "Write the blueprint in English (it is internal) except hooks, hook and cta, which are in brief.lang.",
   "Return a JSON object with keys: reader (who exactly this is for and their pain, one sentence), angle, core_message (the one idea the reader must remember), framework, hooks (3 different first lines, each using a different technique), hook (the strongest first two lines, refined), beats (4 to 7 objects in order, each with point and detail), proof (facts from the input that give credibility), takeaway (one line), cta (a specific question or next step).",
@@ -247,6 +248,7 @@ const WRITE_SYSTEM = [
   LANGUAGE_RULE,
   POST_PLAYBOOK,
   FACTS_RULE,
+  CURRENT_RULE,
   "Learn the user's voice from recent_posts_for_voice when given, but make this post clearly better than them.",
   SERIES_RULE,
   `Respect the format: ${FORMAT_RULES}`,
@@ -341,6 +343,7 @@ export async function writePost(brief: PostBrief, profile: Profile, posts: Post[
       tone: TONE_DIRECTION[brief.tone],
       length: LENGTH_CHARS[brief.length],
       details_from_user: brief.details,
+      current_post: brief.current || undefined,
       series: brief.series ? {
         name: brief.series.name,
         theme: brief.series.theme,
@@ -361,7 +364,7 @@ export async function writePost(brief: PostBrief, profile: Profile, posts: Post[
     const { data } = await chatJson(cfg, EDIT_SYSTEM, JSON.stringify({ profile: input.profile, brief: input.brief, blueprint, draft: writtenInput(draft) }));
     return merged(draft, written(data));
   } catch (error) {
-    if (cfg.signal?.aborted || isFatalError(error)) throw error;
+    if (cfg.signal?.aborted) throw error;
     return draft;
   }
 }
@@ -375,7 +378,6 @@ const ACTION_TASK: Record<RewriteAction, string> = {
   shorten: "Make the post about 40% shorter. Keep the hook, the key idea and the call to action.",
   lengthen: "Expand the post with real depth: concrete steps, a specific example from the user's projects and skills, the trade-off or common trap, and a clear lesson, staying under 2700 characters. Every added line must add a new concrete detail, never filler.",
   tone: "Rewrite the post in the requested tone. Keep the meaning, facts and language.",
-  translate: "Translate and adapt the post into the other language (Arabic to English or English to Arabic). Adapt idioms and rhythm so it reads as if written in that language.",
   cta: "Keep the post and rewrite only the ending so it has a strong, natural call to action or question that invites comments.",
   proofread: "Fix spelling, grammar and punctuation only. Do not change the wording or style otherwise.",
   emoji: "Add a few fitting emojis where they help scanning (for example at the start of list lines). Do not overdo it.",
@@ -386,6 +388,7 @@ const ACTION_TASK: Record<RewriteAction, string> = {
 const REWRITE_SYSTEM = [
   NAME_RULE,
   "You are an expert LinkedIn editor. Edit the user's LinkedIn post following the task in the input.",
+  "If fixes_to_apply is given, apply every one of them. They come from a review of this post.",
   "The task wins over the playbook when they conflict: for proofread, format and emoji change nothing beyond what the task asks.",
   LANGUAGE_RULE,
   POST_PLAYBOOK,
@@ -399,12 +402,13 @@ export interface Rewrite {
   note: string;
 }
 
-export async function rewritePost(action: RewriteAction, text: string, lang: ContentLang, profile: Profile, settings: ContentSettings, strategy: ContentStrategy | null, cfg: AiConfig, tone: Tone = "professional"): Promise<Rewrite> {
+export async function rewritePost(action: RewriteAction, text: string, lang: ContentLang, profile: Profile, settings: ContentSettings, strategy: ContentStrategy | null, cfg: AiConfig, tone: Tone = "professional", fixes: string[] = []): Promise<Rewrite> {
   const input = {
     profile: profileBlock(profile, settings, strategy),
     task: ACTION_TASK[action],
     tone: action === "tone" ? TONE_DIRECTION[tone] : undefined,
-    post_lang: action === "translate" ? (lang === "ar" ? "translate to English" : "translate to Arabic") : lang,
+    fixes_to_apply: fixes.length > 0 ? fixes : undefined,
+    post_lang: lang,
     post: text,
   };
   const { data } = await chatJson(cfg, REWRITE_SYSTEM, JSON.stringify(input));
@@ -412,6 +416,21 @@ export async function rewritePost(action: RewriteAction, text: string, lang: Con
   const next = cleanText(raw.text);
   if (!next) throw new Error("The model returned an empty post");
   return { text: next, hashtags: cleanTags(raw.hashtags, next), note: asString(raw.note, 300).trim() };
+}
+
+const TRANSLATE_SYSTEM = [
+  NAME_RULE,
+  "You are an expert LinkedIn editor. Translate and adapt the whole post in the input into target_lang. Adapt idioms and rhythm so it reads as if it was written in that language.",
+  "Translate the title, slides, poll question and poll options too when they are given. Keep the same number and order of slides and poll options. Each poll option has at most 30 characters.",
+  LANGUAGE_RULE,
+  FACTS_RULE,
+  LENGTH_RULE,
+  "Return a JSON object with keys: title (short internal title in Arabic), text (the post, without hashtags), hashtags (3 to 5), slides (array of objects with title and body), poll_question, poll_options.",
+].join("\n");
+
+export async function translatePost(post: WrittenPost, target: ContentLang, profile: Profile, settings: ContentSettings, strategy: ContentStrategy | null, cfg: AiConfig): Promise<WrittenPost> {
+  const { data } = await chatJson(cfg, TRANSLATE_SYSTEM, JSON.stringify({ profile: profileBlock(profile, settings, strategy), target_lang: target, post: writtenInput(post) }));
+  return written(data);
 }
 
 const HOOKS_SYSTEM = [
@@ -705,15 +724,12 @@ export async function planContent(dates: string[], profile: Profile, posts: Post
   return items.sort((a, b) => a.date.localeCompare(b.date));
 }
 
-const CUSTOM_SIZE_MODEL = /^gpt-image-([2-9]|\d{2,})/;
-const IMAGE_FALLBACKS = ["gpt-image-2", "gpt-image-1.5", "gpt-image-1-mini"];
-const ASPECT_SIZE: Record<"custom" | "fixed", Record<ImageAspect, string>> = {
-  custom: { square: "1024x1024", portrait: "1024x1280", landscape: "1536x800" },
-  fixed: { square: "1024x1024", portrait: "1024x1536", landscape: "1536x1024" },
-};
+const IMAGE_FALLBACKS = ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare"];
+const ASPECT_SIZE: Record<ImageAspect, string> = { square: "1024x1024", portrait: "1024x1280", landscape: "1536x800" };
+const STANDARD_SIZE: Record<ImageAspect, string> = { square: "1024x1024", portrait: "1024x1536", landscape: "1536x1024" };
 
-export function imageSize(model: string, aspect: ImageAspect): string {
-  return ASPECT_SIZE[CUSTOM_SIZE_MODEL.test(model) ? "custom" : "fixed"][aspect];
+export function imageSizes(aspect: ImageAspect): string[] {
+  return [...new Set([ASPECT_SIZE[aspect], STANDARD_SIZE[aspect]])];
 }
 
 export function imageModelChain(model: string): string[] {
@@ -735,13 +751,16 @@ export interface GeneratedImage {
   size: string;
 }
 
+function isSizeError(error: unknown): boolean {
+  return error instanceof OpenAiError && error.status === 400 && /\bsize\b/i.test(error.message);
+}
+
 function canFallBack(error: unknown): boolean {
   if (isModelAccessError(error)) return true;
   return error instanceof OpenAiError && error.status === 400 && /model|size|quality/i.test(error.message) && !/safety|moderation|content policy/i.test(error.message);
 }
 
-async function requestImage(key: string, req: ImageRequest, signal?: AbortSignal): Promise<GeneratedImage> {
-  const size = imageSize(req.model, req.aspect);
+async function requestImage(key: string, req: ImageRequest, size: string, signal?: AbortSignal): Promise<GeneratedImage> {
   const payload = { model: req.model, prompt: req.prompt, n: Math.min(MAX_IMAGE_COUNT, Math.max(1, Math.round(req.count))), size, quality: req.quality, output_format: "webp", output_compression: 92 };
   const data = asRecord(await postJson(key, "/images/generations", payload, signal));
   const images = (Array.isArray(data.data) ? data.data : []).map((x) => asString(asRecord(x).b64_json, 30_000_000)).filter(Boolean).map((b64) => ({ b64, type: "image/webp" }));
@@ -749,11 +768,21 @@ async function requestImage(key: string, req: ImageRequest, signal?: AbortSignal
   return { images, model: req.model, prompt: req.prompt, size };
 }
 
+async function requestAnySize(cfg: AiConfig, req: ImageRequest): Promise<GeneratedImage> {
+  const [preferred, standard] = imageSizes(req.aspect);
+  try {
+    return await requestImage(cfg.key, req, preferred!, cfg.signal);
+  } catch (error) {
+    if (!standard || !isSizeError(error)) throw error;
+    return requestImage(cfg.key, req, standard, cfg.signal);
+  }
+}
+
 export async function generateImage(cfg: AiConfig, req: ImageRequest): Promise<GeneratedImage> {
   let last: unknown;
   for (const model of imageModelChain(req.model)) {
     try {
-      return await requestImage(cfg.key, { ...req, model }, cfg.signal);
+      return await requestAnySize(cfg, { ...req, model });
     } catch (error) {
       if (!canFallBack(error)) throw error;
       last = error;

@@ -3,7 +3,7 @@ import {
   type PlanItem, type SeriesPlan,
 } from "../../ai/content";
 import {
-  clip, contentStats, dayKey, draftPosts, draftTitle, DRAFT_STATUSES, FORMAT_LABEL, hasArabic, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, LANG_LABEL, MAX_IMAGE_COUNT, newDraft, newId, normalizeHashtag, POST_FORMATS, STATUS_LABEL, WEEKDAYS_AR,
+  clip, contentStats, dayKey, draftPosts, draftTitle, DRAFT_STATUSES, FORMAT_LABEL, hasArabic, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, isBlankDraft, LANG_LABEL, MAX_IMAGE_COUNT, newDraft, newId, normalizeHashtag, POST_FORMATS, STATUS_LABEL, WEEKDAYS_AR,
   type ContentIdea, type ContentLang, type Draft, type DraftStatus, type ImageAspect, type ImageQuality, type Post, type PostFormat, type PostMetrics,
 } from "../../core/content";
 import { searchMatcher } from "../../core/search";
@@ -11,7 +11,7 @@ import { localDay, todayIso } from "../../core/dates";
 import { barFill, columnChart } from "../charts";
 import { ago, badge, card, emptyState, kpi, runAi, type Ctx } from "../context";
 import { confirmDialog } from "../confirm";
-import { addDraft, autopilot, findDraft, ideaDraft, nextDates, saveSeries, seriesDrafts, seriesLabel, takenDates, writeDraft, writeIdeas, writeSeries, type BatchResult } from "../drafts";
+import { addDraft, autopilot, findDraft, ideaDraft, nextDates, removeDraft, saveSeries, seriesDrafts, seriesLabel, takenDates, writeDraft, writeIdeas, writeSeries, type BatchResult } from "../drafts";
 import { field, fmtNumber, h, numberInput, select, tabList, tabPanel, textArea, textInput } from "../dom";
 import { icon } from "../icons";
 import { dateInput, emitSoon, imageThumb, renderEditor } from "./editor";
@@ -101,6 +101,8 @@ function openDraft(ctx: Ctx, id: string): void {
 }
 
 function closeDraft(ctx: Ctx): void {
+  const draft = findDraft(ctx, ui.draftId);
+  if (draft && isBlankDraft(draft)) removeDraft(ctx, draft.id);
   ui.draftId = "";
   ctx.store.emit();
 }
@@ -116,7 +118,9 @@ function batchToast(ctx: Ctx, result: BatchResult, what: string): void {
 }
 
 async function writeNow(ctx: Ctx, idea: ContentIdea): Promise<void> {
-  const draft = addDraft(ctx, ideaDraft(idea));
+  const title = idea.title.trim().toLowerCase();
+  const saved = ctx.store.state.content.drafts.find((d) => d.status === "idea" && d.title.trim().toLowerCase() === title);
+  const draft = saved ?? addDraft(ctx, ideaDraft(idea));
   await runAi(ctx, "كتابة المنشور…", (cfg, progress) => writeDraft(ctx, cfg, draft.id, { progress }));
   openDraft(ctx, draft.id);
 }
@@ -232,7 +236,7 @@ function autopilotCard(ctx: Ctx): HTMLElement {
   const go = async (): Promise<void> => {
     ui.autoTopic = topic.value;
     const result = await runAi(ctx, "تجهيز منشور كامل…", (cfg, progress) => autopilot(ctx, cfg, { topic: ui.autoTopic, format: ui.autoFormat, image: ui.autoImage, schedule: ui.autoSchedule }, progress));
-    if (!result) return;
+    if (!result) return ctx.store.emit();
     ui.autoTopic = "";
     if (result.imageError) ctx.toast(`المنشور جاهز بس الصورة ما زبطت: ${result.imageError}`, "error");
     else ctx.toast(result.date ? `جاهز ومجدول ${result.date}. راجعه وانشره بإيدك.` : "جاهز. راجعه وانشره بإيدك.");
@@ -793,7 +797,7 @@ function renderSettings(ctx: Ctx): HTMLElement {
       h("h2", { class: "with-icon" }, icon("image"), "الصور"),
       h("p", { class: "muted small" }, "موديلات GPT Image الجديدة من OpenAI. إذا حسابك ما بيقدر يستخدم موديل (بعضها بدها توثيق للمنظمة)، البرنامج بيجرب اللي بعده لحاله."),
       h("div", { class: "form-grid" },
-        field("الموديل", select(IMAGE_MODELS.map((mdl): [string, string] => [mdl, IMAGE_MODEL_LABEL[mdl] ?? mdl]), settings.imageModel, (v) => set((st) => (st.imageModel = v)))),
+        field("الموديل", select([...new Set([...IMAGE_MODELS, settings.imageModel])].map((mdl): [string, string] => [mdl, IMAGE_MODEL_LABEL[mdl] ?? mdl]), settings.imageModel, (v) => set((st) => (st.imageModel = v)))),
         field("الجودة", select(IMAGE_QUALITIES.map((q): [string, string] => [q, IMAGE_QUALITY_LABEL[q]]), settings.imageQuality, (v) => set((st) => (st.imageQuality = v as ImageQuality)))),
         field("الستايل الافتراضي", select(Object.entries(IMAGE_STYLES).map(([k, st]): [string, string] => [k, st.label]), settings.imageStyle, (v) => set((st) => (st.imageStyle = v)))),
         field("المقاس الافتراضي", select(IMAGE_ASPECTS.map((a): [string, string] => [a, IMAGE_ASPECT_LABEL[a]]), settings.imageAspect, (v) => set((st) => (st.imageAspect = v as ImageAspect)))),
