@@ -86,7 +86,7 @@ describe("follow-up advice", () => {
 
 describe("funnel", () => {
   const input: ScoreInput = {
-    seniority: "Manager", seniorityRank: 70, function: "Engineering & Software", allFunctions: [], industry: "", companyKey: "acme", companyClean: "Acme",
+    seniority: "Manager", seniorityRank: 70, function: "Engineering & Software", allFunctions: [], industry: "", companies: ["Acme"], companyKeys: ["acme"], companyClean: "Acme",
     emailValid: false, connectedDate: null, companyContactCount: 1, isRecruiter: false, mode: "cold", daysSinceContact: null,
   };
 
