@@ -1,13 +1,13 @@
 import {
-  categoryPageUrl, CONNECTION_ENDPOINTS, conversationsPageUrl, findGraphqlUrls, graphqlFailed, messagesUrl, nextCursorOf, parseConnections, parseConversations,
+  categoryPageUrl, companiesUrl, CONNECTION_ENDPOINTS, conversationsPageUrl, findGraphqlUrls, graphqlFailed, messagesUrl, nextCursorOf, parseConnections, parseConversations, parseCurrentCompanies,
   parseMe, parseMessages, pickMessengerQueries, threadPageUrl, VOYAGER, type MessengerQueries, type ParsedConversation, type QueryIds,
 } from "./linkedin";
 import type { BridgedRequest, CollectedConnection, CollectedMessage, ErrorResponse, JobStatus, Request, SyncOptions, SyncSince } from "./protocol";
-import { clearCollected, count, loadJob, loadPostsJob, page, putConnections, putMessages, saveJob } from "./store";
-import { messagesSinceMs, sanitizeOptions } from "./options";
+import { allConnections, clearCollected, count, loadJob, loadPostsJob, page, putConnections, putMessages, saveJob } from "./store";
+import { companyTargets, dayBefore, messagesSinceMs, sanitizeOptions, sanitizeSince } from "./options";
 import { OUTBOX_ALARM, outboxStatus, processOutbox, readCandidates, startOutbox, stopOutbox } from "./outbox";
 import { cancelPosts, POSTS_ALARM, runPostsJob, startPosts } from "./postsSync";
-import { closeTabs, FEED_URL, isFatal, linkedinTab as sharedLinkedinTab, messengerQueryNames, openTab as openSharedTab, pageRequest, resourceUrls, sleep, StopError } from "./tab";
+import { AuthError, closeTabs, FEED_URL, isFatal, linkedinTab as sharedLinkedinTab, messengerQueryNames, openTab as openSharedTab, pageRequest, resourceUrls, sleep, StopError } from "./tab";
 
 declare const __TOOL_ORIGINS__: string[];
 declare const __TOOL_PREFIXES__: string[];
@@ -20,7 +20,8 @@ const RESUME_WINDOW_MS = 30 * 60_000;
 const QUERY_ATTEMPTS = 4;
 const RECENT_CATEGORIES = ["PRIMARY_INBOX", "SECONDARY_INBOX"];
 const ALL_CATEGORIES = [...RECENT_CATEGORIES, "INMAIL", "ARCHIVED"];
-const DAY_MS = 24 * 60 * 60_000;
+const COMPANY_BATCH = 20;
+const MAX_COMPANY_FAILURES = 3;
 const GRAPHQL_PATTERN = "https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql*";
 
 let running = false;
@@ -44,7 +45,7 @@ function newJob(since: SyncSince, options: SyncOptions): JobStatus {
     options,
     owner: { name: "", slug: "", memberId: "" },
     counts: { connections: 0, conversations: 0, messages: 0 },
-    cursor: { connectionsStart: 0, conversationsBefore: 0, conversationIndex: 0 },
+    cursor: { connectionsStart: 0, conversationsBefore: 0, conversationIndex: 0, companyIndex: 0 },
     notes: [],
     error: "",
   };
@@ -92,9 +93,37 @@ async function syncConnections(job: JobStatus, tabId: number): Promise<void> {
   note(job, "Stopped connections after the safety page limit");
 }
 
-function dayBefore(day: string): string {
-  const ms = Date.parse(day);
-  return Number.isFinite(ms) ? new Date(ms - DAY_MS).toISOString().slice(0, 10) : "";
+async function readCompanies(job: JobStatus, tabId: number): Promise<boolean> {
+  const targets = companyTargets(await allConnections(), job.since);
+  let failures = 0;
+  let skipped = 0;
+  for (let i = job.cursor.companyIndex ?? 0; i < targets.length; i += COMPANY_BATCH) {
+    const batch = targets.slice(i, i + COMPANY_BATCH);
+    try {
+      const found = parseCurrentCompanies(await pageFetch(tabId, companiesUrl(batch.map((c) => c.memberId))));
+      const read = batch.flatMap((c) => {
+        const companies = found.get(c.memberId);
+        return companies ? [{ ...c, companies }] : [];
+      });
+      if (read.length === 0) throw new Error("LinkedIn returned no work history");
+      await putConnections(read);
+      failures = 0;
+      skipped += batch.length - read.length;
+    } catch (error) {
+      if (isFatal(error) && !(error instanceof AuthError)) throw error;
+      failures += 1;
+      skipped += batch.length;
+      if (failures >= MAX_COMPANY_FAILURES || error instanceof AuthError) {
+        note(job, `Current companies were not fully read: ${error instanceof Error ? error.message : String(error)}. People were still synced.`);
+        return false;
+      }
+    }
+    job.cursor.companyIndex = i + COMPANY_BATCH;
+    await save(job);
+    await politeDelay();
+  }
+  if (skipped > 0) note(job, `Current companies could not be read for ${skipped} people.`);
+  return true;
 }
 
 async function loadConversations(): Promise<ParsedConversation[]> {
@@ -324,6 +353,12 @@ async function runJob(): Promise<void> {
     }
     if (job.phase === "connections") {
       await syncConnections(job, tabId);
+      job.phase = "companies";
+      await save(job);
+    }
+    if (job.phase === "companies") {
+      const complete = await readCompanies(job, tabId);
+      job.companies = job.since.companies?.all === true && complete;
       job.phase = job.options.messages ? "discovery" : "finished";
       await save(job);
     }
@@ -350,7 +385,7 @@ async function runJob(): Promise<void> {
 }
 
 function sameSince(a: SyncSince, b: SyncSince): boolean {
-  return a.newestConnectionAt === b.newestConnectionAt && a.newestMessageAt === b.newestMessageAt;
+  return a.newestConnectionAt === b.newestConnectionAt && a.newestMessageAt === b.newestMessageAt && a.companies?.all === b.companies?.all;
 }
 
 function resumable(previous: JobStatus | null, since: SyncSince): previous is JobStatus {
@@ -376,15 +411,10 @@ async function start(since: SyncSince, options: SyncOptions): Promise<JobStatus>
   return job;
 }
 
-function sanitizeSince(value: Partial<SyncSince> | undefined): SyncSince {
-  const iso = (v: unknown): string => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 40) : "");
-  return { newestConnectionAt: iso(value?.newestConnectionAt), newestMessageAt: iso(value?.newestMessageAt) };
-}
-
 async function handle(request: Request): Promise<unknown> {
   switch (request.type) {
     case "hello":
-      return { ok: true, version: chrome.runtime.getManifest().version, job: await loadJob(), features: ["posts", "history"], postsJob: await loadPostsJob() };
+      return { ok: true, version: chrome.runtime.getManifest().version, job: await loadJob(), features: ["posts", "history", "companies"], postsJob: await loadPostsJob() };
     case "status":
       return { ok: true, job: await loadJob() };
     case "start":

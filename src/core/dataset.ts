@@ -1,4 +1,4 @@
-import { asRecord, asString } from "./profile";
+import { asRecord, asString, asStringList } from "./profile";
 import { canonicalSlug, connectionSlug, personKey, splitHeadline } from "./text";
 import type { Dataset, ExportImport, Party, RawConnection, StoredMessage, SyncState } from "./types";
 
@@ -9,6 +9,7 @@ export interface SyncConnection {
   headline: string;
   connectedAt: string;
   photo: string;
+  companies: string[] | null;
 }
 
 export interface SyncMessage {
@@ -35,11 +36,12 @@ export function emptyDataset(): Dataset {
     messages: [],
     invitations: [],
     importMeta: { exportImportedAt: "", exportLabel: "", headerFound: [], skippedRows: 0, filesFound: [], filesMissing: [], warnings: [] },
-    sync: { lastSyncAt: "", newestConnectionAt: "", newestMessageAt: "", historyAt: "", historyTriedAt: "" },
+    sync: { lastSyncAt: "", newestConnectionAt: "", newestMessageAt: "", historyAt: "", historyTriedAt: "", companiesAt: "", companiesTriedAt: "" },
     photos: {},
   };
 }
 
+const PROFILE_PREFIX = "https://www.linkedin.com/in/";
 export const PHOTO_PREFIX = "https://media.licdn.com/";
 const SLUG = /^[a-z0-9\-._%]+$/;
 
@@ -163,12 +165,31 @@ export function mergeExport(current: Dataset, imported: ExportImport): Dataset {
   });
 }
 
-const HISTORY_RETRY_MS = 24 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+const COMPANIES_REFRESH_MS = 30 * DAY_MS;
+const MAX_KNOWN_COMPANIES = 500;
+
+function olderThan(at: string, ageMs: number, nowMs: number): boolean {
+  const ms = Date.parse(at);
+  return !Number.isFinite(ms) || nowMs - ms >= ageMs;
+}
 
 export function needsHistory(sync: SyncState, auto: boolean, nowMs: number): boolean {
   if (sync.historyAt) return false;
-  const tried = Date.parse(sync.historyTriedAt);
-  return !auto || !Number.isFinite(tried) || nowMs - tried >= HISTORY_RETRY_MS;
+  return !auto || olderThan(sync.historyTriedAt, DAY_MS, nowMs);
+}
+
+export function needsCompanies(sync: SyncState, auto: boolean, nowMs: number): boolean {
+  if (!olderThan(sync.companiesAt, COMPANIES_REFRESH_MS, nowMs)) return false;
+  return !auto || olderThan(sync.companiesTriedAt, DAY_MS, nowMs);
+}
+
+export function knownCompanies(connections: RawConnection[]): string[] {
+  return connections
+    .filter((c) => c.origin === "linkedin" && c.companies)
+    .sort((a, b) => (a.connectedOn < b.connectedOn ? 1 : a.connectedOn > b.connectedOn ? -1 : 0))
+    .slice(0, MAX_KNOWN_COMPANIES)
+    .map((c) => c.profileUrl.slice(PROFILE_PREFIX.length));
 }
 
 function maxIso(a: string, b: string): string {
@@ -189,7 +210,8 @@ export function mergeSync(current: Dataset, payload: SyncPayload): Dataset {
   let newestConnection = current.sync.newestConnectionAt;
   for (const c of payload.connections) {
     const { position, company } = splitHeadline(c.headline);
-    const url = `https://www.linkedin.com/in/${c.slug}`;
+    const url = `${PROFILE_PREFIX}${c.slug}`;
+    const companies = c.companies ?? bySlug.get(url)?.companies;
     bySlug.set(url, {
       firstName: c.firstName,
       lastName: c.lastName,
@@ -201,6 +223,7 @@ export function mergeSync(current: Dataset, payload: SyncPayload): Dataset {
       origin: "linkedin",
       sourceRow: 0,
       issues: [...(company ? [] : ["missing_company"]), ...(position ? [] : ["missing_position"])],
+      ...(companies ? { companies } : {}),
     });
     newestConnection = maxIso(newestConnection, c.connectedAt);
     if (c.photo) photos[c.slug] = c.photo;
@@ -236,6 +259,7 @@ function party(value: unknown): Party {
   return { name: asString(r.name, 200).trim(), slug: canonicalSlug(asString(r.slug, 600)) };
 }
 
+export const MAX_COMPANIES = 10;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}/;
 
 export function sanitizeSyncPayload(input: unknown): SyncPayload {
@@ -253,6 +277,7 @@ export function sanitizeSyncPayload(input: unknown): SyncPayload {
         headline: asString(c.headline, 500).trim(),
         connectedAt: ISO_DAY.test(asString(c.connectedAt)) ? asString(c.connectedAt, 10) : "",
         photo: sanitizePhoto(asString(c.photo, 1000)),
+        companies: Array.isArray(c.companies) ? asStringList(c.companies, MAX_COMPANIES) : null,
       }))
       .filter((c) => SLUG.test(c.slug)),
     messages: list(r.messages)

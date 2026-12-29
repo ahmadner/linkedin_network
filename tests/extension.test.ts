@@ -12,7 +12,7 @@ describe("extension parsers", () => {
         { entityUrn: "urn:li:fsd_profile:ABC", publicIdentifier: "Lina-Haddad", firstName: "Lina", lastName: "Haddad", headline: "Talent Partner at Arab Bank" },
       ],
     };
-    expect(parseConnections(json)).toEqual([{ slug: "lina-haddad", firstName: "Lina", lastName: "Haddad", headline: "Talent Partner at Arab Bank", connectedAt: "2026-11-20", photo: "" }]);
+    expect(parseConnections(json)).toEqual([{ slug: "lina-haddad", firstName: "Lina", lastName: "Haddad", headline: "Talent Partner at Arab Bank", connectedAt: "2026-11-20", photo: "", memberId: "" }]);
   });
 
   it("picks a small LinkedIn photo for each connection", () => {

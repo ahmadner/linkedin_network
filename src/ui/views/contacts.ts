@@ -5,6 +5,7 @@ import { conversationIndex } from "../../core/conversations";
 import { todayIso } from "../../core/dates";
 import { MAX_BATCH, MESSAGE_SOURCES, messageFor, type MessageSource } from "../../core/outreach";
 import { newTracking } from "../../core/pipeline";
+import { contactMatches, searchTerms } from "../../core/search";
 import { hasTag, normalizeTags, tagCounts } from "../../core/tags";
 import { TEMPLATE_IDS, TEMPLATE_LABEL, TEMPLATES_WITH_JOB, TemplateBuilder, type TemplateId } from "../../core/templates";
 import type { Contact, ConversationAnalysis, MessageSet, StoredMessage, Tracking } from "../../core/types";
@@ -82,7 +83,7 @@ function inPreset(c: Contact): boolean {
   return true;
 }
 
-function matches(c: Contact, analyses: Record<string, ConversationAnalysis>): boolean {
+function matches(c: Contact, analyses: Record<string, ConversationAnalysis>, terms: string[]): boolean {
   if (!inPreset(c)) return false;
   if (view.bucket && c.bucket !== view.bucket) return false;
   if (view.mode && c.mode !== view.mode) return false;
@@ -91,9 +92,7 @@ function matches(c: Contact, analyses: Record<string, ConversationAnalysis>): bo
   if (view.industry && c.industry !== view.industry) return false;
   if (view.tag && !hasTag(c, view.tag)) return false;
   if (view.stage && analyses[c.id]?.stage !== view.stage) return false;
-  if (!view.q) return true;
-  const q = view.q.toLowerCase();
-  return [c.fullName, c.companyClean, c.positionClean, c.tracking.notes, ...c.tracking.tags].some((v) => v.toLowerCase().includes(q));
+  return contactMatches(c, terms);
 }
 
 function sorted(list: Contact[]): Contact[] {
@@ -222,7 +221,7 @@ function overviewTab(ctx: Ctx, c: Contact, history: StoredMessage[]): HTMLElemen
     section("معلومات",
       facts([
         ["المنصب", c.positionClean],
-        ["الشركة", c.companyClean],
+        ["الشركة", c.companies.join("، ")],
         ["المستوى", c.seniority],
         ["التخصص", c.function],
         ["القطاع", c.industry],
@@ -388,7 +387,8 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
 
   const draw = (): void => {
     const analyses = ctx.store.state.ai.analyses;
-    const list = sorted(all.filter((c) => matches(c, analyses)));
+    const terms = searchTerms(view.q);
+    const list = sorted(all.filter((c) => matches(c, analyses, terms)));
     order = list.map((c) => c.id);
     const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
     view.page = Math.min(view.page, pages - 1);
@@ -464,7 +464,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
                 role ? h("span", { class: "sub", dir: "auto" }, role) : null,
                 c.tracking.tags.length > 0 ? h("span", { class: "chips" }, c.tracking.tags.map((t) => h("span", { class: "chip small" }, t))) : null,
               ))),
-            h("td", { class: "col-company", dir: "auto" }, c.companyClean || "—"),
+            h("td", { class: "col-company", dir: "auto" }, c.companyClean || "—", c.companies.length > 1 ? h("span", { class: "muted small", title: c.companies.slice(1).join("، ") }, ` +${c.companies.length - 1}`) : null),
             h("td", { "data-label": "الأولوية" }, h("span", { class: "prio" }, badge(c.bucket, `bucket-${c.bucket}`), h("span", { class: "muted small" }, c.score))),
             h("td", { "data-label": "التواصل" }, badge(MODE_AR[c.mode] ?? c.mode, `mode-${c.mode}`)),
             h("td", { "data-label": "آخر تواصل", class: "nowrap" }, ago(c.daysSinceContact)),

@@ -62,6 +62,7 @@ export interface RawConnection {
   origin: SourceOrigin;
   sourceRow: number;
   issues: string[];
+  companies?: string[];
 }
 
 export interface Party {
@@ -111,6 +112,8 @@ export interface SyncState {
   newestMessageAt: string;
   historyAt: string;
   historyTriedAt: string;
+  companiesAt: string;
+  companiesTriedAt: string;
 }
 
 export interface ImportMeta {
@@ -251,6 +254,7 @@ export interface Contact extends MessageSet {
   emailValid: boolean;
   companyClean: string;
   companyRaw: string;
+  companies: string[];
   companyKey: string;
   industry: string;
   positionClean: string;

@@ -145,6 +145,21 @@ export function cleanCompany(company: string): CleanCompany {
   return { clean: c, key, kind };
 }
 
+export interface CurrentCompany extends CleanCompany {
+  raw: string;
+  names: string[];
+}
+
+export function currentCompany(headline: string, listed: string[] = []): CurrentCompany {
+  const own = { raw: headline, ...cleanCompany(headline) };
+  const jobs = listed.map((raw) => ({ raw, ...cleanCompany(raw) }));
+  const employers = jobs.filter((j) => j.kind === "company");
+  const same = own.kind === "company" ? employers.find((j) => j.key.includes(own.key) || own.key.includes(j.key)) : undefined;
+  const main = same ?? employers[0] ?? (own.kind === "none" ? jobs.find((j) => j.kind === "freelance") : undefined) ?? own;
+  const names = [main, ...employers, own].filter((j) => j.kind === "company").map((j) => j.clean);
+  return { ...main, names: [...new Set(names)] };
+}
+
 export function cleanEmail(email: string): { email: string; valid: boolean } {
   const e = stripJunk(email).toLowerCase();
   return { email: e, valid: EMAIL_RE.test(e) };

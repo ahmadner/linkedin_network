@@ -1,7 +1,7 @@
 import type { JobStatus, SyncOptions } from "../../extension/src/protocol";
-import { mergeSync, needsHistory, type SyncPayload } from "../core/dataset";
+import { knownCompanies, mergeSync, needsCompanies, needsHistory, type SyncPayload } from "../core/dataset";
 import { cleanProfileUrl } from "../core/text";
-import { cancelSync, clearExtensionData, collectResult, detectExtension, startSync, supportsHistory, syncStatus } from "../linkedin/bridge";
+import { cancelSync, clearExtensionData, collectResult, detectExtension, startSync, supportsCompanies, supportsHistory, syncStatus } from "../linkedin/bridge";
 import { badge, type Ctx } from "./context";
 import { fmtNumber, h, whenIdle } from "./dom";
 import { arabicError, errorText } from "./errors";
@@ -12,6 +12,7 @@ export const linkedinSync = {
   state: "unknown" as ExtensionState,
   version: "",
   history: false,
+  companies: false,
   job: null as JobStatus | null,
   autoPaused: "",
 };
@@ -24,6 +25,7 @@ const PHASE_AR: Record<string, string> = {
   starting: "تجهيز",
   profile: "قراءة بروفايلك",
   connections: "سحب الأشخاص",
+  companies: "قراءة شركات الأشخاص",
   discovery: "تجهيز الرسائل",
   conversations: "سحب المحادثات",
   messages: "سحب الرسائل",
@@ -95,6 +97,10 @@ async function finishSync(ctx: Ctx, job: JobStatus): Promise<void> {
         s.dataset.sync.historyTriedAt = payload.collectedAt;
         if (job.history) s.dataset.sync.historyAt = payload.collectedAt;
       }
+      if (job.since.companies?.all) {
+        s.dataset.sync.companiesTriedAt = payload.collectedAt;
+        if (job.companies) s.dataset.sync.companiesAt = payload.collectedAt;
+      }
       people = payload.connections.filter((c) => !known.has(c.slug)).length;
       messages = s.dataset.messages.length - before;
     }, { emit: !auto });
@@ -151,6 +157,7 @@ export function detectSync(ctx: Ctx, rerender: () => void): Promise<void> {
     linkedinSync.state = "ready";
     linkedinSync.version = hello.version;
     linkedinSync.history = supportsHistory(hello);
+    linkedinSync.companies = supportsCompanies(hello);
     linkedinSync.job = hello.job;
     if (hello.job?.state === "running") poll(ctx, rerender);
     else if (hello.job?.state === "done" && hello.job.finishedAt > ctx.store.state.dataset.sync.lastSyncAt) void finishSync(ctx, hello.job).then(rerender);
@@ -175,12 +182,18 @@ export function syncBusy(): boolean {
 }
 
 export async function runSync(ctx: Ctx, rerender: () => void, options: ManualSyncOptions, auto = false): Promise<void> {
-  const { sync } = ctx.store.state.dataset;
+  const { sync, connections } = ctx.store.state.dataset;
   if (!auto) linkedinSync.autoPaused = "";
   markSyncStart();
   const full = linkedinSync.history && options.messages && needsHistory(sync, auto, Date.now());
+  const allCompanies = linkedinSync.companies && needsCompanies(sync, auto, Date.now());
+  const since = {
+    newestConnectionAt: allCompanies ? "" : sync.newestConnectionAt,
+    newestMessageAt: full ? "" : sync.newestMessageAt,
+    ...(linkedinSync.companies ? { companies: { all: allCompanies, known: allCompanies ? [] : knownCompanies(connections) } } : {}),
+  };
   try {
-    const job = await startSync({ newestConnectionAt: sync.newestConnectionAt, newestMessageAt: full ? "" : sync.newestMessageAt }, { ...options, quick: auto });
+    const job = await startSync(since, { ...options, quick: auto });
     if (job && auto) autoJobs.add(job.id);
     else if (job) autoJobs.delete(job.id);
     linkedinSync.job = job;
