@@ -1,48 +1,69 @@
-import { personKey } from "./text";
-import type { Contact, StoredMessage } from "./types";
+import { canonicalSlug, cleanProfileUrl, personKey } from "./text";
+import type { Contact, Dataset, Party, StoredMessage } from "./types";
+
+type Who = Pick<Contact, "slug" | "fullName">;
+export type MatchedBy = "profile URL" | "name match" | "";
+
+export function contactSlugs(dataset: Pick<Dataset, "connections">): Set<string> {
+  return new Set(dataset.connections.map((c) => cleanProfileUrl(c.profileUrl).slug).filter(Boolean));
+}
+
+export class PersonIndex<T> {
+  private readonly bySlug = new Map<string, T[]>();
+  private readonly byName = new Map<string, T[]>();
+  private readonly byStrangerName = new Map<string, T[]>();
+
+  constructor(private readonly known: ReadonlySet<string>) {}
+
+  add(p: Party, item: T): void {
+    const slug = canonicalSlug(p.slug);
+    if (slug) push(this.bySlug, slug, item);
+    if (slug && this.known.has(slug)) return;
+    push(slug ? this.byStrangerName : this.byName, personKey(p.name), item);
+  }
+
+  find(c: Who): { items: T[]; matchedBy: MatchedBy } {
+    const key = personKey(c.fullName);
+    const bySlug = (c.slug && this.bySlug.get(c.slug)) || [];
+    const byName = this.byName.get(key) ?? [];
+    if (bySlug.length > 0) return { items: byName.length > 0 ? [...new Set([...bySlug, ...byName])] : bySlug, matchedBy: "profile URL" };
+    const named = byName.length > 0 ? byName : this.byStrangerName.get(key) ?? [];
+    return { items: named, matchedBy: named.length > 0 ? "name match" : "" };
+  }
+}
+
+function push<T>(map: Map<string, T[]>, key: string, item: T): void {
+  if (!key) return;
+  const list = map.get(key);
+  if (!list) map.set(key, [item]);
+  else if (list[list.length - 1] !== item) list.push(item);
+}
 
 export class ConversationIndex {
-  private readonly bySlug = new Map<string, StoredMessage[]>();
-  private readonly byName = new Map<string, StoredMessage[]>();
+  private readonly people: PersonIndex<StoredMessage>;
 
-  constructor(messages: StoredMessage[]) {
-    for (const m of messages) {
-      const slugs = new Set<string>();
-      const names = new Set<string>();
-      for (const p of [m.from, ...m.to]) {
-        if (p.slug) slugs.add(p.slug);
-        else {
-          const key = personKey(p.name);
-          if (key) names.add(key);
-        }
-      }
-      for (const slug of slugs) push(this.bySlug, slug, m);
-      for (const name of names) push(this.byName, name, m);
-    }
+  constructor(messages: StoredMessage[], known: ReadonlySet<string> = new Set()) {
+    this.people = new PersonIndex(known);
+    for (const m of messages) for (const p of m.outgoing ? m.to : [m.from]) this.people.add(p, m);
   }
 
-  of(c: Pick<Contact, "slug" | "fullName">): StoredMessage[] {
-    const bySlug = c.slug ? this.bySlug.get(c.slug) ?? [] : [];
-    const key = personKey(c.fullName);
-    const byName = key ? this.byName.get(key) ?? [] : [];
-    if (byName.length === 0) return bySlug;
-    if (bySlug.length === 0) return byName;
-    const seen = new Set<StoredMessage>();
-    return [...bySlug, ...byName].filter((m) => !seen.has(m) && seen.add(m)).sort((a, b) => a.at.localeCompare(b.at));
+  find(c: Who): { items: StoredMessage[]; matchedBy: MatchedBy } {
+    const { items, matchedBy } = this.people.find(c);
+    return { items: [...items].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)), matchedBy };
+  }
+
+  of(c: Who): StoredMessage[] {
+    return this.find(c).items;
   }
 }
 
-function push(map: Map<string, StoredMessage[]>, key: string, m: StoredMessage): void {
-  const list = map.get(key);
-  if (list) list.push(m);
-  else map.set(key, [m]);
-}
+type Source = Pick<Dataset, "messages" | "connections">;
 
-let cached: { messages: StoredMessage[]; length: number; index: ConversationIndex } | null = null;
+let cached: { source: Source; index: ConversationIndex } | null = null;
 
-export function conversationIndex(messages: StoredMessage[]): ConversationIndex {
-  if (cached && cached.messages === messages && cached.length === messages.length) return cached.index;
-  const index = new ConversationIndex(messages);
-  cached = { messages, length: messages.length, index };
+export function conversationIndex({ messages, connections }: Source): ConversationIndex {
+  if (cached && cached.source.messages === messages && cached.source.connections === connections) return cached.index;
+  const index = new ConversationIndex(messages, contactSlugs({ connections }));
+  cached = { source: { messages, connections }, index };
   return index;
 }

@@ -80,7 +80,7 @@ export function renderAi(ctx: Ctx): HTMLElement {
   const contacts = hasData ? ctx.store.analysis.contacts : [];
   const unknown = contacts.filter((c) => needsClassification(c, state.ai.classifications));
   const priority = contacts.filter((c) => c.bucket === "A" && !c.ai);
-  const index = conversationIndex(state.dataset.messages);
+  const index = conversationIndex(state.dataset);
   const pending: Array<{ c: Contact; waiting: boolean }> = [];
   for (const c of contacts) {
     const history = index.of(c);

@@ -1,5 +1,5 @@
 import { asRecord, asString } from "./profile";
-import { personKey, splitHeadline } from "./text";
+import { canonicalSlug, personKey, splitHeadline } from "./text";
 import type { Dataset, ExportImport, Party, RawConnection, StoredMessage } from "./types";
 
 export interface SyncConnection {
@@ -65,37 +65,74 @@ function messageKey(m: { id: string; conversationId: string; at: string }): stri
   return conversation ? `${conversation}|${m.at.slice(0, 19)}` : `id|${m.id}`;
 }
 
-const MEMBER_ID_SLUG = /^acoa[a-z0-9_-]{10,}$/i;
-
 function cleanParty(p: Party): Party {
-  return MEMBER_ID_SLUG.test(p.slug) ? { name: p.name, slug: "" } : p;
+  const slug = canonicalSlug(p.slug);
+  return slug === p.slug ? p : { name: p.name, slug };
+}
+
+function ownerTest(owner: Party): (p: Party) => boolean {
+  const slug = canonicalSlug(owner.slug);
+  const key = personKey(owner.name);
+  return (p) => (slug !== "" && p.slug === slug) || (p.slug === "" && key !== "" && personKey(p.name) === key);
+}
+
+interface Participants {
+  people: Party[];
+  group: boolean;
+}
+
+function samePerson(a: Party, b: Party): boolean {
+  return a.slug && b.slug ? a.slug === b.slug : personKey(a.name) !== "" && personKey(a.name) === personKey(b.name);
+}
+
+function withKnownSlug(p: Party, known: Participants | undefined): Party {
+  if (p.slug || !known) return p;
+  const linked = known.people.filter((q) => q.slug);
+  const named = linked.filter((q) => samePerson(p, q));
+  const match = named.length === 1 ? named[0] : !known.group && linked.length === 1 ? linked[0] : undefined;
+  return match ? { name: p.name || match.name, slug: match.slug } : p;
+}
+
+function distinctPeople(list: Party[]): Party[] {
+  const out: Party[] = [];
+  for (const p of list) if (!out.some((q) => samePerson(p, q))) out.push(p);
+  return out;
+}
+
+function sameParty(a: Party, b: Party | undefined): boolean {
+  return a === b || (a.slug === b?.slug && a.name === b.name);
 }
 
 export function repairMessages(dataset: Dataset): Dataset {
-  const ownerKey = personKey(dataset.owner.name);
-  const ownerSlug = dataset.owner.slug;
-  const isOwner = (p: Party): boolean => (ownerSlug !== "" && p.slug === ownerSlug) || (p.slug === "" && ownerKey !== "" && personKey(p.name) === ownerKey);
-  const others = new Map<string, Party[]>();
-  const remember = (conversationId: string, p: Party): void => {
-    if (!conversationId || isOwner(p) || (!p.slug && !p.name)) return;
-    const list = others.get(conversationId) ?? [];
-    if (!list.some((q) => (q.slug && q.slug === p.slug) || (!q.slug && personKey(q.name) === personKey(p.name)))) list.push(p);
-    others.set(conversationId, list);
+  const isOwner = ownerTest(dataset.owner);
+  const threads = new Map<string, Participants>();
+  const remember = (id: string, p: Party): void => {
+    if (!id || isOwner(p) || (!p.slug && !p.name)) return;
+    const known = threads.get(id) ?? { people: [], group: false };
+    if (!known.people.some((q) => q.slug === p.slug && q.name === p.name)) known.people.push(p);
+    threads.set(id, known);
   };
   const cleaned = dataset.messages.map((m) => {
+    const id = conversationKey(m.conversationId);
     const from = cleanParty(m.from);
     const to = m.to.map(cleanParty);
-    const outgoing = m.origin === "linkedin" ? isOwner(from) : m.outgoing;
-    remember(m.conversationId, from);
-    for (const p of to) remember(m.conversationId, p);
-    return { m, from, to, outgoing };
+    remember(id, from);
+    for (const p of to) remember(id, p);
+    const known = threads.get(id);
+    if (known && to.length > 1) known.group = true;
+    return { m, id, from, to, outgoing: m.origin === "linkedin" ? isOwner(from) : m.outgoing };
   });
+  for (const known of threads.values()) known.people = distinctPeople(known.people.map((p) => withKnownSlug(p, known)));
+
   let changed = false;
-  const messages = cleaned.map(({ m, from, to, outgoing }) => {
-    const filled = outgoing && to.every(isOwner) ? others.get(m.conversationId) ?? to : to;
-    if (from === m.from && filled.length === m.to.length && filled.every((p, i) => p === m.to[i]) && outgoing === m.outgoing) return m;
+  const messages = cleaned.map(({ m, id, from: sender, to: recipients, outgoing }) => {
+    const known = threads.get(id);
+    const link = (p: Party): Party => (isOwner(p) ? p : withKnownSlug(p, known));
+    const from = outgoing ? sender : link(sender);
+    const to = outgoing && recipients.every(isOwner) ? known?.people ?? recipients : recipients.map(link);
+    if (outgoing === m.outgoing && sameParty(from, m.from) && to.length === m.to.length && to.every((p, i) => sameParty(p, m.to[i]))) return m;
     changed = true;
-    return { ...m, from, to: filled, outgoing };
+    return { ...m, from, to, outgoing };
   });
   return changed ? { ...dataset, messages } : dataset;
 }
@@ -115,7 +152,7 @@ export function mergeExport(current: Dataset, imported: ExportImport): Dataset {
   const knownIds = new Set(imported.messages.map((m) => m.id));
   const knownKeys = new Set(imported.messages.map(messageKey));
   const knownInvites = new Set(imported.invitations.map((i) => i.id));
-  return {
+  return repairMessages({
     owner,
     connections: [...current.connections.filter((c) => c.origin !== "export"), ...imported.connections],
     messages: sortMessages([...current.messages.filter((m) => m.origin !== "export" && !knownIds.has(m.id) && !knownKeys.has(messageKey(m))), ...imported.messages]),
@@ -123,7 +160,7 @@ export function mergeExport(current: Dataset, imported: ExportImport): Dataset {
     importMeta: imported.meta,
     sync: current.sync,
     photos: current.photos,
-  };
+  });
 }
 
 function maxIso(a: string, b: string): string {
@@ -163,8 +200,7 @@ export function mergeSync(current: Dataset, payload: SyncPayload): Dataset {
 
   const ids = new Set(current.messages.map((m) => m.id));
   const keys = new Set(current.messages.map(messageKey));
-  const ownerKey = personKey(owner.name);
-  const isOwner = (p: Party): boolean => (owner.slug !== "" && p.slug === owner.slug) || (p.slug === "" && ownerKey !== "" && personKey(p.name) === ownerKey);
+  const isOwner = ownerTest(owner);
   const added: StoredMessage[] = [];
   let newestMessage = current.sync.newestMessageAt;
   for (const m of payload.messages) {
@@ -189,7 +225,7 @@ export function mergeSync(current: Dataset, payload: SyncPayload): Dataset {
 
 function party(value: unknown): Party {
   const r = asRecord(value);
-  return { name: asString(r.name, 200).trim(), slug: asString(r.slug, 200).trim().toLowerCase() };
+  return { name: asString(r.name, 200).trim(), slug: canonicalSlug(asString(r.slug, 600)) };
 }
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}/;
@@ -205,7 +241,7 @@ export function sanitizeSyncPayload(input: unknown): SyncPayload {
       .map((c) => ({
         firstName: asString(c.firstName, 200).trim(),
         lastName: asString(c.lastName, 200).trim(),
-        slug: asString(c.slug, 200).trim().toLowerCase(),
+        slug: canonicalSlug(asString(c.slug, 600)),
         headline: asString(c.headline, 500).trim(),
         connectedAt: ISO_DAY.test(asString(c.connectedAt)) ? asString(c.connectedAt, 10) : "",
         photo: sanitizePhoto(asString(c.photo, 1000)),

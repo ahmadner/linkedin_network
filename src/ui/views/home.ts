@@ -391,7 +391,7 @@ export function renderHome(ctx: Ctx): HTMLElement {
     analyses: state.ai.analyses,
     inbox: state.inbox,
   });
-  const index = conversationIndex(state.dataset.messages);
+  const index = conversationIndex(state.dataset);
   const lastFrom = (c: Contact): string => {
     const last = [...index.of(c)].reverse().find((m) => !m.outgoing);
     return last?.content ? `"${snippet(last.content)}"` : "";

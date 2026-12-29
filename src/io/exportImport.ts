@@ -126,8 +126,9 @@ async function readMessages(table: Table, owner: Owner): Promise<StoredMessage[]
     date: table.column("date"),
     content: table.column("content"),
   };
-  const senders = new Map<string, number>();
-  if (!owner.name) {
+  let senderKey = nameKey(owner.name);
+  const ownerListed = senderKey !== "" && table.rows.some((row) => [cell(row, col.from), ...cell(row, col.to).split(",")].some((name) => nameKey(name) === senderKey));
+  if (!ownerListed) {
     const conversationsPerSender = new Map<string, Set<string>>();
     for (const row of table.rows) {
       const from = cell(row, col.from);
@@ -136,17 +137,18 @@ async function readMessages(table: Table, owner: Owner): Promise<StoredMessage[]
       set.add(cell(row, col.conv) || String(set.size));
       conversationsPerSender.set(from, set);
     }
-    for (const [name, set] of conversationsPerSender) senders.set(name, set.size);
-    const top = [...senders.entries()].sort((a, b) => b[1] - a[1])[0];
-    if (top) {
-      owner.name = top[0];
-      owner.identityMethod = "most frequent sender in messages.csv";
+    const [first, second] = [...conversationsPerSender].map(([name, set]) => ({ name, size: set.size })).sort((a, b) => b.size - a.size);
+    if (first && (!owner.name || (first.size > 1 && first.size > (second?.size ?? 0)))) {
+      senderKey = nameKey(first.name);
+      if (!owner.name) {
+        owner.name = first.name;
+        owner.identityMethod = "most frequent sender in messages.csv";
+      }
     }
   }
-  const ownerKey = nameKey(owner.name);
   if (!owner.slug) {
     for (const row of table.rows) {
-      if (nameKey(cell(row, col.from)) === ownerKey) {
+      if (senderKey !== "" && nameKey(cell(row, col.from)) === senderKey) {
         const slug = slugOf(cell(row, col.fromUrl));
         if (slug) {
           owner.slug = slug;
@@ -160,7 +162,7 @@ async function readMessages(table: Table, owner: Owner): Promise<StoredMessage[]
   for (const row of table.rows) {
     const fromName = cell(row, col.from);
     const fromSlug = slugOf(cell(row, col.fromUrl));
-    const outgoing = owner.slug && fromSlug ? fromSlug === owner.slug : ownerKey !== "" && nameKey(fromName) === ownerKey;
+    const outgoing = owner.slug && fromSlug ? fromSlug === owner.slug : senderKey !== "" && nameKey(fromName) === senderKey;
     const to = parties(cell(row, col.to), cell(row, col.toUrl));
     if (!fromName && !fromSlug && to.length === 0) continue;
     const at = messageTimestamp(cell(row, col.date));

@@ -205,7 +205,7 @@ function messageRow(ctx: Ctx, d: MessageDraft, rerender: () => void): HTMLElemen
   });
   const copyOpen = async (): Promise<void> => {
     await copyText(d.text);
-    const target = (contact && threadUrl(conversationIndex(ctx.store.state.dataset.messages).of(contact))) || profileLink(`https://www.linkedin.com/in/${d.slug}`);
+    const target = (contact && threadUrl(conversationIndex(ctx.store.state.dataset).of(contact))) || profileLink(`https://www.linkedin.com/in/${d.slug}`);
     if (target) window.open(target, "_blank", "noopener,noreferrer");
   };
   const remove = (): void => {
