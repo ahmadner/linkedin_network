@@ -1,3 +1,4 @@
+import { setApiKey } from "../../ai/key";
 import { mergeExportPosts } from "../../core/content";
 import { mergeExport } from "../../core/dataset";
 import { sanitizeProfile } from "../../core/profile";
@@ -16,6 +17,7 @@ import { confirmDialog } from "../confirm";
 import { append, download, fmtNumber, h, pickFiles } from "../dom";
 import { autoSyncControls } from "../autoSync";
 import { icon } from "../icons";
+import { localDay, localStamp } from "../localTime";
 import { detectSync, linkedinSync, runSync, stopSync, syncJobLine, syncRunning } from "../linkedinSync";
 
 let includeMessages = true;
@@ -130,7 +132,7 @@ function extensionCard(ctx: Ctx, rerender: () => void): HTMLElement {
     installed && !linkedinSync.companies ? h("p", { class: "advice warn-note" }, `نسخة الإضافة عندك (v${linkedinSync.version}) بتعرف الشركة بس إذا مكتوبة بعنوان البروفايل، فالبحث باسم شركة ما بيطلّع كل اللي بيشتغلوا فيها. نزّل النسخة الجديدة من هون وركّبها مكان القديمة، وبعدين حدّث الصفحة.`) : null,
     installed && linkedinSync.companies && !sync.companiesAt ? h("p", { class: "advice" }, "المزامنة الجاية بتقرا الشركات الحالية لكل الأشخاص من بروفايلاتهم، وبتاخذ كم دقيقة حسب عددهم. بعدها بتقرا بس الأشخاص الجداد، وبتحدّث الكل مرة كل 30 يوم.") : null,
     h("p", { class: "muted" }, sync.lastSyncAt
-      ? `آخر مزامنة: ${sync.lastSyncAt.slice(0, 16).replace("T", " ")}. المزامنة الجاية بتسحب بس الأشخاص والرسائل الأحدث من هيك.`
+      ? `آخر مزامنة: ${localStamp(sync.lastSyncAt)}. المزامنة الجاية بتسحب بس الأشخاص والرسائل الأحدث من هيك.`
       : "ما في مزامنة لسا. أول مزامنة بتسحب كل شي، فالأفضل ترفع الـ Export أول."),
     h("label", { class: "check" }, messagesToggle, " اسحب الرسائل كمان (أبطأ)"),
     h("label", { class: "check" }, photosToggle, " حدّث بيانات وصور كل الأشخاص (بيمر على كل شبكتك، أبطأ)"),
@@ -161,8 +163,8 @@ function stats(ctx: Ctx): HTMLElement {
     item("أشخاص (بعد الدمج)", fmtNumber(a?.contacts.length ?? 0)),
     item("رسائل", fmtNumber(d.messages.length)),
     item("دعوات", fmtNumber(d.invitations.length)),
-    item("آخر Export", d.importMeta.exportImportedAt ? d.importMeta.exportImportedAt.slice(0, 10) : "—"),
-    item("آخر مزامنة", d.sync.lastSyncAt ? d.sync.lastSyncAt.slice(0, 10) : "—"),
+    item("آخر Export", d.importMeta.exportImportedAt ? localDay(d.importMeta.exportImportedAt) : "—"),
+    item("آخر مزامنة", d.sync.lastSyncAt ? localDay(d.sync.lastSyncAt) : "—"),
     item("الحفظ التلقائي", ctx.store.saveError ? "فشل" : ctx.store.savedAt || "جاهز"),
   );
 }
@@ -369,7 +371,9 @@ export function renderData(ctx: Ctx, rerender: () => void): HTMLElement {
   };
   const reset = async (): Promise<void> => {
     if (!(await confirmDialog({ title: "نمسح كل البيانات من هاد المتصفح؟", message: "إذا ما نزّلت ملف حفظ قبل، ما في طريقة ترجّعها.", confirm: "امسح كل شي", danger: true }))) return;
+    if (syncRunning()) await stopSync(ctx, rerender);
     await clearStoredState();
+    setApiKey("", false);
     forgetAllImageUrls();
     ctx.store.replace(emptyState());
     ctx.toast("انمسحت البيانات المحلية");

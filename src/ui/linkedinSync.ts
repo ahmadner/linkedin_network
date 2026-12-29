@@ -1,7 +1,9 @@
 import type { JobStatus, SyncOptions } from "../../extension/src/protocol";
 import { knownCompanies, mergeSync, needsCompanies, needsHistory, type SyncPayload } from "../core/dataset";
-import { cleanProfileUrl } from "../core/text";
+import { cleanProfileUrl, connectionSlug } from "../core/text";
+import type { RawConnection, SyncState } from "../core/types";
 import { cancelSync, clearExtensionData, collectResult, detectExtension, startSync, supportsCompanies, supportsHistory, syncStatus } from "../linkedin/bridge";
+import { afterPress } from "./afterPress";
 import { badge, type Ctx } from "./context";
 import { fmtNumber, h, whenIdle } from "./dom";
 import { arabicError, errorText } from "./errors";
@@ -19,6 +21,8 @@ export const linkedinSync = {
 
 export type ManualSyncOptions = Omit<SyncOptions, "quick">;
 
+const JOB_LINE_ID = "sync-job";
+const MAX_STATUS_FAILURES = 3;
 const LAST_START_KEY = "lnt.sync.lastStart";
 
 const PHASE_AR: Record<string, string> = {
@@ -35,6 +39,8 @@ const PHASE_AR: Record<string, string> = {
 let poller: ReturnType<typeof setInterval> | undefined;
 let detecting: Promise<void> | null = null;
 let finishing = false;
+let starting = false;
+let repaintPending = false;
 let emitPending = false;
 let memoryLastStart = 0;
 const autoJobs = new Set<string>();
@@ -64,10 +70,27 @@ function isAuto(job: JobStatus): boolean {
 function emitWhenIdle(ctx: Ctx): void {
   if (emitPending) return;
   emitPending = true;
-  whenIdle(() => {
+  whenIdle(() => afterPress(() => {
     emitPending = false;
     ctx.store.emit();
-  });
+  }));
+}
+
+function repaintWhenIdle(rerender: () => void): void {
+  if (repaintPending) return;
+  repaintPending = true;
+  whenIdle(() => afterPress(() => {
+    repaintPending = false;
+    rerender();
+  }));
+}
+
+function knownSlugs(connections: RawConnection[]): Set<string> {
+  return new Set(connections.map((c) => cleanProfileUrl(c.profileUrl).slug || connectionSlug(c.profileUrl.slice(c.profileUrl.lastIndexOf("/") + 1))).filter(Boolean));
+}
+
+function missesData(since: JobStatus["since"], sync: SyncState): boolean {
+  return since.newestConnectionAt > sync.newestConnectionAt || since.newestMessageAt > sync.newestMessageAt;
 }
 
 async function collectQuietly(ctx: Ctx, job: JobStatus): Promise<SyncPayload | undefined> {
@@ -87,10 +110,16 @@ async function finishSync(ctx: Ctx, job: JobStatus): Promise<void> {
   try {
     const payload = auto ? await collectQuietly(ctx, job) : await ctx.busy("نقل البيانات من الإضافة…", (progress) => collectResult(job, progress));
     if (!payload) return;
+    if (job.counts.connections + job.counts.messages > 0 && payload.connections.length + payload.messages.length === 0) return;
+    if (missesData(job.since, ctx.store.state.dataset.sync)) {
+      await clearExtensionData().catch(() => undefined);
+      ctx.toast("بياناتك تغيّرت والمزامنة شغّالة، فما ضفت نتيجتها عشان ما يضيع إشي بالنص. اعمل مزامنة مرة ثانية.", "error");
+      return;
+    }
     let people = 0;
     let messages = 0;
     ctx.store.update((s) => {
-      const known = new Set(s.dataset.connections.map((c) => cleanProfileUrl(c.profileUrl).slug).filter(Boolean));
+      const known = knownSlugs(s.dataset.connections);
       const before = s.dataset.messages.length;
       s.dataset = mergeSync(s.dataset, payload);
       if (linkedinSync.history && job.options.messages && !job.since.newestMessageAt) {
@@ -103,7 +132,7 @@ async function finishSync(ctx: Ctx, job: JobStatus): Promise<void> {
       }
       people = payload.connections.filter((c) => !known.has(c.slug)).length;
       messages = s.dataset.messages.length - before;
-    }, { emit: !auto });
+    }, { emit: false });
     await clearExtensionData().catch(() => undefined);
     if (auto) {
       if (people > 0 || messages > 0) {
@@ -112,6 +141,7 @@ async function finishSync(ctx: Ctx, job: JobStatus): Promise<void> {
       }
       return;
     }
+    emitWhenIdle(ctx);
     ctx.toast(`تمت المزامنة: ${fmtNumber(people)} شخص جديد، ${fmtNumber(payload.connections.length - people)} تحدّثت بياناتهم، ${fmtNumber(messages)} رسالة جديدة`);
     for (const n of payload.notes) ctx.toast(n);
   } finally {
@@ -124,34 +154,54 @@ function stopPolling(): void {
   poller = undefined;
 }
 
+function showProgress(job: JobStatus): void {
+  const line = document.getElementById(JOB_LINE_ID);
+  const next = line ? syncJobLine(job) : null;
+  if (next) line?.replaceWith(next);
+}
+
+async function settleJob(ctx: Ctx, job: JobStatus | null): Promise<void> {
+  if (job?.state === "done") await finishSync(ctx, job);
+  if (job?.state !== "error") return;
+  if (isAuto(job)) linkedinSync.autoPaused = arabicError(job.error);
+  ctx.toast(arabicError(job.error), "error");
+}
+
 function poll(ctx: Ctx, rerender: () => void): void {
   stopPolling();
-  poller = setInterval(() => {
+  let failures = 0;
+  const own = setInterval(() => {
     syncStatus()
-      .then(async (job) => {
+      .then((job) => {
+        if (poller !== own) return;
+        failures = 0;
         linkedinSync.job = job;
-        if (!job || job.state !== "running") {
-          stopPolling();
-          if (job?.state === "done") await finishSync(ctx, job);
-          else if (job?.state === "error") {
-            if (isAuto(job)) linkedinSync.autoPaused = arabicError(job.error);
-            ctx.toast(arabicError(job.error), "error");
-          }
+        if (job?.state === "running") {
+          showProgress(job);
+          return;
         }
-        rerender();
+        stopPolling();
+        settleJob(ctx, job)
+          .catch((error: unknown) => ctx.toast(errorText(error), "error"))
+          .finally(() => repaintWhenIdle(rerender));
       })
       .catch((error: unknown) => {
+        failures += 1;
+        if (poller !== own || failures < MAX_STATUS_FAILURES) return;
         stopPolling();
+        linkedinSync.job = null;
         ctx.toast(errorText(error), "error");
+        redetectSync(ctx, rerender);
       });
   }, 2000);
+  poller = own;
 }
 
 export function detectSync(ctx: Ctx, rerender: () => void): Promise<void> {
   detecting ??= detectExtension().then((hello) => {
     if (!hello) {
       linkedinSync.state = "missing";
-      rerender();
+      repaintWhenIdle(rerender);
       return;
     }
     linkedinSync.state = "ready";
@@ -160,8 +210,8 @@ export function detectSync(ctx: Ctx, rerender: () => void): Promise<void> {
     linkedinSync.companies = supportsCompanies(hello);
     linkedinSync.job = hello.job;
     if (hello.job?.state === "running") poll(ctx, rerender);
-    else if (hello.job?.state === "done" && hello.job.finishedAt > ctx.store.state.dataset.sync.lastSyncAt) void finishSync(ctx, hello.job).then(rerender);
-    rerender();
+    else if (hello.job?.state === "done" && hello.job.finishedAt > ctx.store.state.dataset.sync.lastSyncAt) void finishSync(ctx, hello.job).then(() => repaintWhenIdle(rerender));
+    repaintWhenIdle(rerender);
   });
   return detecting;
 }
@@ -169,7 +219,7 @@ export function detectSync(ctx: Ctx, rerender: () => void): Promise<void> {
 export function redetectSync(ctx: Ctx, rerender: () => void): void {
   detecting = null;
   linkedinSync.state = "unknown";
-  rerender();
+  repaintWhenIdle(rerender);
   void detectSync(ctx, rerender);
 }
 
@@ -178,10 +228,12 @@ export function syncRunning(): boolean {
 }
 
 export function syncBusy(): boolean {
-  return finishing || syncRunning();
+  return starting || finishing || syncRunning();
 }
 
 export async function runSync(ctx: Ctx, rerender: () => void, options: ManualSyncOptions, auto = false): Promise<void> {
+  if (starting) return;
+  starting = true;
   const { sync, connections } = ctx.store.state.dataset;
   if (!auto) linkedinSync.autoPaused = "";
   markSyncStart();
@@ -198,9 +250,11 @@ export async function runSync(ctx: Ctx, rerender: () => void, options: ManualSyn
     else if (job) autoJobs.delete(job.id);
     linkedinSync.job = job;
     poll(ctx, rerender);
-    rerender();
+    repaintWhenIdle(rerender);
   } catch (error) {
     if (!auto) ctx.toast(errorText(error), "error");
+  } finally {
+    starting = false;
   }
 }
 
@@ -216,7 +270,7 @@ export async function stopSync(ctx: Ctx, rerender: () => void): Promise<void> {
 export function syncJobLine(job: JobStatus | null): HTMLElement | null {
   if (!job) return null;
   const state = { running: "شغّالة", done: "خلصت", error: "وقفت بخطأ", cancelled: "انلغت" }[job.state];
-  return h("div", { class: "job" },
+  return h("div", { class: "job", id: JOB_LINE_ID },
     h("p", {}, badge(state, job.state === "error" ? "bad" : job.state === "done" ? "good" : ""), " ", PHASE_AR[job.phase] ?? job.phase),
     h("p", { class: "muted" }, `أشخاص: ${fmtNumber(job.counts.connections)} · محادثات: ${fmtNumber(job.counts.conversations)} · رسائل: ${fmtNumber(job.counts.messages)}`),
     job.error ? h("p", { class: "error-text" }, arabicError(job.error)) : null,
