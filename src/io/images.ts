@@ -34,10 +34,19 @@ export async function prepareImage(source: Blob): Promise<PreparedImage> {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
-  canvas.getContext("2d")?.drawImage(bitmap, 0, 0, width, height);
+  const context = canvas.getContext("2d");
+  context?.drawImage(bitmap, 0, 0, width, height);
   bitmap.close();
   const webp = await canvasBlob(canvas, "image/webp");
-  const blob = webp && webp.type === "image/webp" ? webp : await canvasBlob(canvas, "image/jpeg");
+  let blob = webp && webp.type === "image/webp" ? webp : null;
+  if (!blob) {
+    if (context) {
+      context.globalCompositeOperation = "destination-over";
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, width, height);
+    }
+    blob = await canvasBlob(canvas, "image/jpeg");
+  }
   if (!blob) throw new Error("ما قدرت أضغط الصورة.");
   return { blob: blob.size < source.size || scale < 1 ? blob : source, width, height };
 }

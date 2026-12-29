@@ -84,7 +84,11 @@ function imageExt(type: string): string {
   return Object.entries(IMAGE_TYPES).find(([, t]) => t === type)?.[0] ?? "png";
 }
 
-const YAML_OPTIONS = { lineWidth: 0, minContentWidth: 0 } as const;
+const YAML_OPTIONS = { lineWidth: 0, minContentWidth: 0, aliasDuplicateObjects: false } as const;
+const MAX_ALIASES = 10_000_000;
+const MAX_SLUG = 600;
+const MAX_URL = 700;
+const MAX_KEY = 700;
 
 function yaml(value: unknown): Uint8Array {
   return strToU8(stringify(value, YAML_OPTIONS));
@@ -124,7 +128,7 @@ const MODES: OutreachMode[] = ["cold", "reconnect", "nudge"];
 
 function party(v: unknown): Party {
   const r = asRecord(v);
-  return { name: asString(r.name, 300), slug: asString(r.slug, 200).toLowerCase() };
+  return { name: asString(r.name, 300), slug: asString(r.slug, MAX_SLUG).toLowerCase() };
 }
 
 function connection(v: unknown): RawConnection {
@@ -132,7 +136,7 @@ function connection(v: unknown): RawConnection {
   return {
     firstName: asString(r.firstName, 300),
     lastName: asString(r.lastName, 300),
-    profileUrl: asString(r.profileUrl, 500),
+    profileUrl: asString(r.profileUrl, MAX_URL),
     email: asString(r.email, 300),
     company: asString(r.company, 300),
     position: asString(r.position, 500),
@@ -185,7 +189,7 @@ export function sanitizeTracking(v: unknown): Tracking {
 export function sanitizeLog(v: unknown): LogEntry {
   const r = asRecord(v);
   return {
-    profileUrl: asString(r.profileUrl, 500),
+    profileUrl: asString(r.profileUrl, MAX_URL),
     fullName: asString(r.fullName, 300),
     channel: asString(r.channel, 60),
     outgoing: r.outgoing !== false,
@@ -270,7 +274,7 @@ function recordOf<T>(v: unknown, fn: (x: unknown) => T | null): Record<string, T
   const out: Record<string, T> = {};
   for (const [k, x] of Object.entries(asRecord(v))) {
     const value = fn(x);
-    if (value !== null) out[k.slice(0, 300)] = value;
+    if (value !== null) out[k.slice(0, MAX_KEY)] = value;
   }
   return out;
 }
@@ -278,7 +282,7 @@ function recordOf<T>(v: unknown, fn: (x: unknown) => T | null): Record<string, T
 function readYaml(files: Record<string, Uint8Array>, name: string): unknown {
   const bytes = files[name];
   if (!bytes) return undefined;
-  return parse(strFromU8(bytes), { maxAliasCount: 50, uniqueKeys: false });
+  return parse(strFromU8(bytes), { maxAliasCount: MAX_ALIASES, uniqueKeys: false });
 }
 
 interface Sections {
@@ -364,7 +368,7 @@ function sanitizeState(sections: Sections): AppState {
   const sync = asRecord(meta.sync);
   const im = asRecord(meta.importMeta);
   state.dataset = {
-    owner: { name: asString(owner.name, 300), slug: asString(owner.slug, 200), identityMethod: asString(owner.identityMethod, 100) || "not determined" },
+    owner: { name: asString(owner.name, 300), slug: asString(owner.slug, MAX_SLUG), identityMethod: asString(owner.identityMethod, 100) || "not determined" },
     connections: list(sections.connections).map(connection),
     messages: list(sections.messages).map(message).filter((m) => m.id),
     invitations: list(sections.invitations).map(invitation).filter((i) => i.id),
