@@ -176,6 +176,30 @@ export function defaultImageSettings(): Pick<ContentSettings, "imageModel" | "im
 }
 export const MAX_VERSIONS = 30;
 export const MAX_SERIES_PARTS = 12;
+const MAX_DRAFT_CHARS = 120_000;
+
+export function dayKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export function localDay(at: string): string {
+  const d = new Date(at);
+  return at.length <= 10 || Number.isNaN(d.getTime()) ? at.slice(0, 10) : dayKey(d);
+}
+
+export function localStamp(at: string): string {
+  const d = new Date(at);
+  if (at.length <= 10 || Number.isNaN(d.getTime())) return at.slice(0, 16).replace("T", " ");
+  return `${dayKey(d)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function clip(text: string, max: number): string {
+  return text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
+}
+
+export function searchFold(text: string): string {
+  return text.normalize("NFKD").replace(/[\p{M}ـ]/gu, "").toLowerCase().replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/\s+/g, " ").trim();
+}
 
 export function emptyContent(): ContentState {
   return {
@@ -224,6 +248,12 @@ export function newDraft(patch: Partial<Draft> = {}, lang: ContentLang = "ar"): 
   };
 }
 
+export function copyDraft(d: Draft, patch: Partial<Draft>): Draft {
+  const published = d.status === "published";
+  const now = new Date().toISOString();
+  return newDraft({ ...d, id: newId("d"), versions: [], seriesId: "", seriesIndex: 0, status: published ? "draft" : d.status, scheduledFor: published ? "" : d.scheduledFor, publishedAt: "", publishedUrl: "", createdAt: now, updatedAt: now, ...patch });
+}
+
 export function withVersion(draft: Draft, text: string, source: string): Draft {
   if (text === draft.text) return draft;
   const versions = draft.text.trim() ? [...draft.versions, { at: new Date().toISOString(), text: draft.text, source }].slice(-MAX_VERSIONS) : draft.versions;
@@ -240,7 +270,7 @@ export function restoreDraftVersion(draft: Draft, index: number): Draft {
 
 export function draftTitle(d: Pick<Draft, "title" | "text">): string {
   const title = d.title.trim() || d.text.trim().split("\n")[0]?.trim() || "";
-  return title.length > 80 ? `${title.slice(0, 80)}…` : title || "بدون عنوان";
+  return title.length > 80 ? `${clip(title, 80)}…` : title || "بدون عنوان";
 }
 
 export function hasArabic(text: string): boolean {
@@ -248,8 +278,8 @@ export function hasArabic(text: string): boolean {
 }
 
 export function hashtagsOf(text: string): string[] {
-  const tags = text.match(/#[\p{L}\p{N}_]+/gu) ?? [];
-  return [...new Set(tags.map((t) => t.toLowerCase()))];
+  const tags = text.match(/#[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*/gu) ?? [];
+  return [...new Set(tags.map((t) => t.replace(/\p{M}/gu, "").toLowerCase()))];
 }
 
 export function normalizeHashtag(value: string): string {
@@ -259,7 +289,11 @@ export function normalizeHashtag(value: string): string {
 
 export function withHashtags(text: string, tags: string[]): string {
   const present = new Set(hashtagsOf(text));
-  const missing = tags.map(normalizeHashtag).filter((t) => t && !present.has(t.toLowerCase()));
+  const missing = tags.map(normalizeHashtag).filter((t) => {
+    if (!t || present.has(t.toLowerCase())) return false;
+    present.add(t.toLowerCase());
+    return true;
+  });
   if (missing.length === 0) return text;
   return `${text.trimEnd()}\n\n${missing.join(" ")}`;
 }
@@ -267,7 +301,7 @@ export function withHashtags(text: string, tags: string[]): string {
 export function foldPreview(text: string): { visible: string; folded: boolean } {
   const lines = text.split("\n");
   let visible = lines.slice(0, 3).join("\n");
-  if (visible.length > FOLD_AT) visible = visible.slice(0, FOLD_AT);
+  if (visible.length > FOLD_AT) visible = clip(visible, FOLD_AT);
   return { visible: visible.trimEnd(), folded: visible.length < text.trimEnd().length };
 }
 
@@ -306,7 +340,7 @@ export function postChecks(d: Pick<Draft, "text" | "hashtags" | "format" | "imag
 }
 
 export function publishText(d: Pick<Draft, "text" | "hashtags">): string {
-  return withHashtags(d.text.trim(), d.hashtags);
+  return withHashtags(d.text.trim(), d.hashtags).trim();
 }
 
 const SHARE_BASE = "https://www.linkedin.com/feed/?shareActive=true";
@@ -352,8 +386,9 @@ export function contentStats(posts: Post[], now = new Date()): ContentStats {
   let arabic = 0;
   let media = 0;
   for (const p of sorted) {
-    const date = new Date(p.at);
-    months.set(p.at.slice(0, 7), (months.get(p.at.slice(0, 7)) ?? 0) + 1);
+    const at = localDay(p.at);
+    const date = new Date(`${at}T00:00:00Z`);
+    months.set(at.slice(0, 7), (months.get(at.slice(0, 7)) ?? 0) + 1);
     if (!Number.isNaN(date.getTime())) weekdays[date.getUTCDay()]! += 1;
     for (const t of hashtagsOf(p.text)) tags.set(t, (tags.get(t) ?? 0) + 1);
     length += p.text.length;
@@ -361,16 +396,15 @@ export function contentStats(posts: Post[], now = new Date()): ContentStats {
     if (p.media) media += 1;
   }
   const n = sorted.length;
-  const first = sorted[n - 1]?.at.slice(0, 7);
+  const first = localDay(sorted[n - 1]?.at ?? "").slice(0, 7);
   const byMonth: Array<{ month: string; count: number }> = [];
   if (first) {
-    const cursor = new Date(`${first}-01T00:00:00Z`);
-    const end = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+    const cursor = new Date(now.getFullYear(), now.getMonth(), 1);
     while (byMonth.length < 240) {
-      const key = `${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth() + 1).padStart(2, "0")}`;
-      byMonth.push({ month: key, count: months.get(key) ?? 0 });
-      if (key >= end) break;
-      cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+      const key = dayKey(cursor).slice(0, 7);
+      byMonth.unshift({ month: key, count: months.get(key) ?? 0 });
+      if (key <= first) break;
+      cursor.setMonth(cursor.getMonth() - 1);
     }
   }
   const latest = sorted[0] ? Date.parse(sorted[0].at) : NaN;
@@ -401,25 +435,72 @@ export function postKey(url: string): string {
   } catch {
     decoded = url;
   }
-  return /urn:li:(?:share|ugcPost|activity):\d+/.exec(decoded)?.[0] ?? "";
+  const urn = /urn:li:(?:share|ugcPost|activity):\d+/.exec(decoded)?.[0];
+  if (urn) return urn;
+  const slug = /linkedin\.com\/posts\/[^/?#]*-(share|ugcPost|activity)-(\d{10,})(?:-|[/?#]|$)/i.exec(decoded);
+  if (!slug) return "";
+  return `urn:li:${slug[1]!.toLowerCase() === "ugcpost" ? "ugcPost" : slug[1]!.toLowerCase()}:${slug[2]}`;
 }
 
 function textKey(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 160).toLowerCase();
 }
 
-export function mergeExportPosts(current: Post[], imported: Post[]): Post[] {
-  const ids = new Set(imported.map((p) => p.id));
-  const urls = new Set(imported.map((p) => postKey(p.url)).filter(Boolean));
-  const texts = new Set(imported.map((p) => textKey(p.text)).filter(Boolean));
-  const duplicate = (p: Post): boolean => ids.has(p.id) || (postKey(p.url) !== "" && urls.has(postKey(p.url))) || (textKey(p.text) !== "" && texts.has(textKey(p.text)));
-  const kept = current.filter((p) => p.origin !== "export" && !duplicate(p));
-  const metrics = new Map<string, PostMetrics>();
-  for (const p of current) {
-    if (!p.metrics) continue;
-    for (const key of [p.id, postKey(p.url), textKey(p.text)]) if (key && !metrics.has(key)) metrics.set(key, p.metrics);
+const POST_URN = /^urn:li:(share|ugcPost|activity):\d+$/;
+const SAME_TEXT_MS = 45 * 86_400_000;
+
+function postKeys(p: Post, extra: string[] = []): string[] {
+  return [...new Set([p.id, ...extra, postKey(p.url)].filter(Boolean))];
+}
+
+function sameText(a: Post, aKeys: string[], b: Post, bKeys: string[]): boolean {
+  const kinds = new Map(aKeys.filter((k) => POST_URN.test(k)).map((k) => [k.slice(0, k.lastIndexOf(":")), k]));
+  for (const key of bKeys) {
+    const other = POST_URN.test(key) ? kinds.get(key.slice(0, key.lastIndexOf(":"))) : undefined;
+    if (other && other !== key) return false;
   }
-  const known = (p: Post): PostMetrics | null => metrics.get(p.id) ?? metrics.get(postKey(p.url)) ?? metrics.get(textKey(p.text)) ?? null;
+  if (a.id.startsWith("m_") || b.id.startsWith("m_")) return true;
+  const gap = Math.abs(Date.parse(a.at) - Date.parse(b.at));
+  return Number.isNaN(gap) || gap <= SAME_TEXT_MS;
+}
+
+class PostIndex {
+  private readonly byKey = new Map<string, number>();
+  private readonly byText = new Map<string, number[]>();
+  private readonly keys: string[][] = [];
+
+  constructor(private readonly posts: Post[]) {
+    posts.forEach((_, i) => this.add(i));
+  }
+
+  add(i: number, extra: string[] = []): void {
+    const p = this.posts[i]!;
+    const text = textKey(p.text);
+    if (text && !this.keys[i]) this.byText.set(text, [...(this.byText.get(text) ?? []), i]);
+    this.keys[i] = postKeys(p, [...(this.keys[i] ?? []), ...extra]);
+    for (const key of this.keys[i]) if (!this.byKey.has(key)) this.byKey.set(key, i);
+  }
+
+  find(p: Post, extra: string[] = []): number | undefined {
+    const keys = postKeys(p, extra);
+    for (const key of keys) {
+      const i = this.byKey.get(key);
+      if (i !== undefined) return i;
+    }
+    const gap = (i: number): number => Math.abs(Date.parse(this.posts[i]!.at) - Date.parse(p.at)) || 0;
+    return (this.byText.get(textKey(p.text)) ?? []).filter((i) => sameText(this.posts[i]!, this.keys[i]!, p, keys)).sort((a, b) => gap(a) - gap(b))[0];
+  }
+}
+
+export function mergeExportPosts(current: Post[], imported: Post[]): Post[] {
+  const incoming = new PostIndex(imported);
+  const kept = current.filter((p) => p.origin !== "export" && incoming.find(p) === undefined);
+  const measured = current.filter((p) => p.metrics);
+  const metrics = new PostIndex(measured);
+  const known = (p: Post): PostMetrics | null => {
+    const i = metrics.find(p);
+    return i === undefined ? null : measured[i]!.metrics;
+  };
   return [...kept, ...imported.map((p) => ({ ...p, metrics: p.metrics ?? known(p) }))].sort((a, b) => b.at.localeCompare(a.at));
 }
 
@@ -438,28 +519,79 @@ function sameMetrics(a: PostMetrics | null, b: PostMetrics | null): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function syncedMetrics(old: PostMetrics | null, next: PostMetrics | null): PostMetrics | null {
+  if (!old || !next) return next ?? old;
+  const counted = next.reactions + next.comments + next.reposts > 0;
+  return { ...(counted ? next : old), impressions: Math.max(next.impressions, old.impressions) };
+}
+
+export function postsSince(syncedAt: string, now = new Date(), recentDays = 90): string {
+  const last = Date.parse(syncedAt);
+  if (Number.isNaN(last)) return "";
+  const day = 86_400_000;
+  return new Date(Math.min(now.getTime() - recentDays * day, last - day)).toISOString().slice(0, 10);
+}
+
+function manualPostId(draftId: string): string {
+  return `m-${draftId}`;
+}
+
+export function draftPosts(content: Pick<ContentState, "drafts" | "posts">): Set<Post> {
+  const index = new PostIndex(content.posts);
+  const found = new Set<Post>();
+  for (const d of content.drafts) {
+    if (d.status !== "published" || !d.publishedAt) continue;
+    const i = index.find(publishedPost(d, d.publishedAt, d.publishedUrl));
+    if (i !== undefined) found.add(content.posts[i]!);
+  }
+  return found;
+}
+
+function publishedPost(d: Draft, at: string, url: string): Post {
+  return { id: manualPostId(d.id), at, text: publishText(d), url, sharedUrl: "", media: d.imageId || d.slides.length ? "local" : "", origin: "manual", metrics: null };
+}
+
+export function setDraftStatus(content: ContentState, id: string, status: DraftStatus, at: string, link = ""): void {
+  const d = content.drafts.find((x) => x.id === id);
+  if (!d || d.status === status) return;
+  const change = (patch: Partial<Draft>): void => {
+    content.drafts = content.drafts.map((x) => (x.id === id ? { ...x, ...patch, status, updatedAt: at } : x));
+  };
+  if (status === "published") {
+    const post = publishedPost(d, at, link);
+    const others = content.posts.filter((p) => p.id !== post.id);
+    if (post.text && new PostIndex(others).find(post) === undefined) others.unshift(post);
+    content.posts = others;
+    change({ publishedAt: at, publishedUrl: link });
+  } else if (d.status === "published") {
+    content.posts = content.posts.filter((p) => p.id !== manualPostId(id));
+    change({ publishedAt: "", publishedUrl: "" });
+  } else change({});
+}
+
+export function dateChange(d: Draft, date: string): Pick<Draft, "scheduledFor" | "status"> {
+  if (!date) return { scheduledFor: "", status: d.status === "scheduled" ? "ready" : d.status };
+  return { scheduledFor: date, status: (d.status === "ready" || d.status === "draft") && d.text.trim() ? "scheduled" : d.status };
+}
+
 export function mergeSyncedPosts(current: Post[], synced: SyncedPost[]): SyncMerge {
   const posts = [...current];
-  const byKey = new Map<string, number>();
-  const index = (p: Post, i: number): void => {
-    for (const key of [p.id, postKey(p.url), textKey(p.text)]) if (key && !byKey.has(key)) byKey.set(key, i);
-  };
-  posts.forEach(index);
+  const index = new PostIndex(posts);
   let added = 0;
   let updated = 0;
   for (const { post, keys } of synced) {
-    const match = [post.id, ...keys, postKey(post.url), textKey(post.text)].map((k) => (k ? byKey.get(k) : undefined)).find((i) => i !== undefined);
+    const match = index.find(post, keys);
     if (match === undefined) {
       posts.push(post);
-      index(post, posts.length - 1);
+      index.add(posts.length - 1, keys);
       added += 1;
       continue;
     }
     const old = posts[match]!;
-    const metrics = post.metrics ? { ...post.metrics, impressions: Math.max(post.metrics.impressions, old.metrics?.impressions ?? 0) } : old.metrics;
-    const next: Post = { ...old, text: old.text || post.text, url: old.url || post.url, at: old.at || post.at, media: old.media || post.media, metrics };
+    const next: Post = { ...old, text: (old.origin === "sync" && post.text) || old.text || post.text, url: old.url || post.url, at: old.at || post.at, media: old.media || post.media, metrics: syncedMetrics(old.metrics, post.metrics) };
     if (!sameMetrics(old.metrics, next.metrics) || next.text !== old.text || next.url !== old.url) updated += 1;
     posts[match] = next;
+    index.add(match, keys);
   }
   return { posts: posts.sort((a, b) => b.at.localeCompare(a.at)), added, updated };
 }
@@ -499,7 +631,7 @@ function sanitizeDraft(v: unknown): Draft | null {
   return newDraft({
     id,
     title: asString(r.title, 300),
-    text: asString(r.text, 6000),
+    text: asString(r.text, MAX_DRAFT_CHARS),
     lang: oneOf(r.lang, LANGS, "ar"),
     format: oneOf(r.format, POST_FORMATS, "text"),
     pillar: asString(r.pillar, 120),
@@ -507,8 +639,8 @@ function sanitizeDraft(v: unknown): Draft | null {
     scheduledFor: asString(r.scheduledFor, 20),
     hashtags: asStringList(r.hashtags, 30).map(normalizeHashtag).filter(Boolean),
     imageId: asString(r.imageId, 60),
-    imagePrompt: asString(r.imagePrompt, 2000),
-    notes: asString(r.notes, 4000),
+    imagePrompt: asString(r.imagePrompt, 10_000),
+    notes: asString(r.notes, 20_000),
     slides: list(r.slides).slice(0, 20).map((s) => {
       const x = asRecord(s);
       return { title: asString(x.title, 200), body: asString(x.body, 1000) };
@@ -520,7 +652,7 @@ function sanitizeDraft(v: unknown): Draft | null {
     seriesIndex: Math.min(30, Math.max(0, Math.round(asNumber(r.seriesIndex, 0)))),
     versions: list(r.versions).slice(-MAX_VERSIONS).map((x) => {
       const ver = asRecord(x);
-      return { at: asString(ver.at, 40), text: asString(ver.text, 6000), source: asString(ver.source, 80) };
+      return { at: asString(ver.at, 40), text: asString(ver.text, MAX_DRAFT_CHARS), source: asString(ver.source, 80) };
     }).filter((ver) => ver.text),
     createdAt: asString(r.createdAt, 40),
     updatedAt: asString(r.updatedAt, 40),

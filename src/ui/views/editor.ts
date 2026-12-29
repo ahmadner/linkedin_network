@@ -3,8 +3,8 @@ import {
   type Length, type PostReview, type RewriteAction, type Tone,
 } from "../../ai/content";
 import {
-  DRAFT_STATUSES, FORMAT_LABEL, foldPreview, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, LANG_LABEL, MAX_IMAGE_COUNT, newDraft, newId, normalizeHashtag, POST_FORMATS, MAX_VERSIONS, POST_LIMIT, postChecks, publishText, readingSeconds, restoreDraftVersion, shareUrl, STATUS_LABEL, withVersion,
-  type ContentLang, type ContentSettings, type Draft, type ImageAspect, type ImageQuality, type Post, type Slide,
+  copyDraft, dateChange, DRAFT_STATUSES, FORMAT_LABEL, foldPreview, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, LANG_LABEL, localDay, localStamp, MAX_IMAGE_COUNT, normalizeHashtag, POST_FORMATS, MAX_VERSIONS, POST_LIMIT, postChecks, publishText, readingSeconds, restoreDraftVersion, setDraftStatus, shareUrl, STATUS_LABEL, withVersion,
+  type ContentLang, type ContentSettings, type Draft, type DraftVersion, type ImageAspect, type ImageQuality, type Slide,
 } from "../../core/content";
 import { imageBlob, imageExtension, imageUrl, removeImage } from "../../io/images";
 import type { AiConfig } from "../../ai/openai";
@@ -29,12 +29,54 @@ interface EditorUi {
   details: string;
   headline: string;
   publishUrl: string;
+  undo: DraftVersion | null;
 }
 
 const ui: EditorUi = freshUi("");
 
 function freshUi(draftId: string): EditorUi {
-  return { draftId, expanded: false, mobile: true, hooks: [], review: null, note: "", tags: [], tone: "professional", length: "", details: "", headline: "", publishUrl: "" };
+  return { draftId, expanded: false, mobile: true, hooks: [], review: null, note: "", tags: [], tone: "professional", length: "", details: "", headline: "", publishUrl: "", undo: null };
+}
+
+let pressed = false;
+document.addEventListener("pointerdown", () => (pressed = true), true);
+for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => (pressed = false), true);
+
+let emitting = false;
+
+export function emitSoon(ctx: Ctx): void {
+  if (emitting) return;
+  emitting = true;
+  const run = (): void => {
+    const wait = pressed ? ["pointerup", "pointercancel"] : document.activeElement instanceof HTMLSelectElement ? ["focusout"] : [];
+    if (wait.length === 0) {
+      emitting = false;
+      ctx.store.emit();
+      return;
+    }
+    const next = (): void => {
+      for (const type of wait) document.removeEventListener(type, next);
+      setTimeout(run, 0);
+    };
+    for (const type of wait) document.addEventListener(type, next);
+  };
+  setTimeout(run, 0);
+}
+
+export function dateInput(ctx: Ctx, value: string, label: string, save: (v: string) => void): HTMLInputElement {
+  const input = h("input", { type: "date", value, "aria-label": label });
+  let typing = false;
+  input.addEventListener("keydown", () => (typing = true));
+  input.addEventListener("change", () => {
+    if (input.value && input.value < "2000") return;
+    save(input.value);
+    if (!typing) emitSoon(ctx);
+  });
+  input.addEventListener("blur", () => {
+    if (typing) emitSoon(ctx);
+    typing = false;
+  });
+  return input;
 }
 
 function patch(ctx: Ctx, id: string, changes: Partial<Draft>, emit = true): void {
@@ -43,19 +85,16 @@ function patch(ctx: Ctx, id: string, changes: Partial<Draft>, emit = true): void
 
 export async function deleteDraft(ctx: Ctx, id: string): Promise<void> {
   const state = ctx.store.state.content;
-  const owned = Object.values(state.images).filter((img) => img.draftId === id).map((img) => img.id);
-  const used = new Set(state.drafts.filter((d) => d.id !== id).map((d) => d.imageId));
-  const removable = owned.filter((img) => !used.has(img));
-  await Promise.all(removable.map(removeImage));
+  const draft = findDraft(ctx, id);
+  const others = state.drafts.filter((d) => d.id !== id);
+  const used = new Set(others.map((d) => d.imageId));
+  const owners = new Set(others.map((d) => d.id));
+  const removable = Object.values(state.images).filter((img) => (img.draftId === id || img.id === draft?.imageId) && !used.has(img.id) && !owners.has(img.draftId)).map((img) => img.id);
   ctx.store.update((s) => {
     s.content.drafts = s.content.drafts.filter((d) => d.id !== id);
     for (const img of removable) delete s.content.images[img];
-    s.content.posts = s.content.posts.filter((p) => p.id !== manualPostId(id));
   }, { recompute: false });
-}
-
-function manualPostId(draftId: string): string {
-  return `m-${draftId}`;
+  await Promise.allSettled(removable.map(removeImage));
 }
 
 export function imageThumb(id: string, cls = "thumb", alt = ""): HTMLElement {
@@ -81,20 +120,21 @@ function previewCard(ctx: Ctx, d: Draft): HTMLElement {
   const photo = ctx.store.state.dataset.photos[ctx.store.state.dataset.owner.slug];
   const headline = ctx.store.state.profile.me.headline || ctx.store.state.profile.me.current_role;
   const text = d.text.trim();
-  const fold = foldPreview(text);
+  const full = publishText(d);
+  const fold = foldPreview(full);
   const shown = ui.expanded || !fold.folded ? text : fold.visible;
-  const tags = d.hashtags.map(normalizeHashtag).filter(Boolean);
+  const tags = text ? full.slice(text.length).trim() : full;
   const body = h("div", { class: "li-text", dir: d.lang === "ar" ? "rtl" : "ltr" },
-    text ? shown : h("span", { class: "muted" }, "النص رح يبين هون…"),
+    full ? shown : h("span", { class: "muted" }, "النص رح يبين هون…"),
     fold.folded && !ui.expanded ? h("button", { type: "button", class: "li-more", onclick: () => toggleExpanded(ctx, d.id) }, d.lang === "ar" ? "…شوف المزيد" : "…see more") : null,
-    (ui.expanded || !fold.folded) && tags.length > 0 ? h("p", { class: "li-tags" }, tags.join(" ")) : null,
+    (ui.expanded || !fold.folded) && tags ? h("p", { class: "li-tags" }, tags) : null,
   );
-  const media = d.imageId
-    ? imageThumb(d.imageId, "li-image")
-    : d.format === "carousel" && d.slides.length > 0
-      ? h("div", { class: "li-carousel" }, h("strong", { dir: "auto" }, d.slides[0]!.title), h("span", {}, `${d.slides.length} شرائح · PDF`))
-      : d.format === "poll" && d.pollQuestion
-        ? h("div", { class: "li-poll" }, h("strong", { dir: "auto" }, d.pollQuestion), d.pollOptions.filter(Boolean).map((o) => h("span", { class: "li-option", dir: "auto" }, o)))
+  const media = d.format === "carousel" && d.slides.length > 0
+    ? h("div", { class: "li-carousel" }, h("strong", { dir: "auto" }, d.slides[0]!.title), h("span", {}, `${d.slides.length} شرائح · PDF`))
+    : d.format === "poll" && d.pollQuestion
+      ? h("div", { class: "li-poll" }, h("strong", { dir: "auto" }, d.pollQuestion), d.pollOptions.filter(Boolean).map((o) => h("span", { class: "li-option", dir: "auto" }, o)))
+      : d.imageId
+        ? imageThumb(d.imageId, "li-image")
         : null;
   const avatarEl = photo ? h("img", { class: "avatar", src: photo, alt: "", referrerpolicy: "no-referrer" }) : h("span", { class: "avatar" }, initials(name));
   return h("div", { class: ui.mobile ? "li-post mobile" : "li-post" },
@@ -136,30 +176,43 @@ function checksList(d: Draft): HTMLElement {
 
 type AiEdit = { text: string; hashtags?: string[]; note?: string; changes?: Partial<Draft> };
 
+function lastVersion(ctx: Ctx, id: string): DraftVersion | null {
+  return findDraft(ctx, id)?.versions.at(-1) ?? null;
+}
+
+function newVersion(ctx: Ctx, id: string, before: DraftVersion | null): DraftVersion | null {
+  const last = lastVersion(ctx, id);
+  return last === before ? null : last;
+}
+
 async function applyAi(ctx: Ctx, d: Draft, label: string, source: string, run: (cfg: AiConfig) => Promise<AiEdit>): Promise<void> {
   const result = await runAi(ctx, label, run);
   if (!result) return;
+  const before = lastVersion(ctx, d.id);
   updateDraft(ctx, d.id, (x) => ({ ...withVersion(x, result.text, source), ...result.changes, hashtags: x.hashtags.length > 0 ? x.hashtags : result.hashtags ?? x.hashtags }), false);
   ui.tags = (result.hashtags ?? []).filter((t) => !d.hashtags.includes(t));
   ui.note = result.note ?? "";
+  ui.undo = newVersion(ctx, d.id, before);
   ui.hooks = [];
   ui.review = null;
   ctx.store.emit();
 }
 
-function rewrite(ctx: Ctx, d: Draft, action: RewriteAction, label: string): void {
+function rewrite(ctx: Ctx, stale: Draft, action: RewriteAction, label: string): void {
+  const d = findDraft(ctx, stale.id) ?? stale;
   if (!d.text.trim()) return ctx.toast("اكتب نص أول، أو استعمل \"اكتب بالذكاء الاصطناعي\".", "error");
   const s = ctx.store.state;
   void applyAi(ctx, d, label, `ai-${action}`, (cfg) => rewritePost(action, d.text, d.lang, s.profile, s.content.settings, s.content.strategy, cfg, ui.tone));
 }
 
-async function translateCopy(ctx: Ctx, d: Draft, open: (id: string) => void): Promise<void> {
+async function translateCopy(ctx: Ctx, stale: Draft, open: (id: string) => void): Promise<void> {
+  const d = findDraft(ctx, stale.id) ?? stale;
   if (!d.text.trim()) return ctx.toast("ما في نص أترجمه.", "error");
   const s = ctx.store.state;
   const result = await runAi(ctx, "ترجمة المنشور…", (cfg) => rewritePost("translate", d.text, d.lang, s.profile, s.content.settings, s.content.strategy, cfg));
   if (!result) return;
   const lang: ContentLang = d.lang === "ar" ? "en" : "ar";
-  const copy = addDraft(ctx, newDraft({ ...d, id: newId("d"), lang, text: result.text, title: `${d.title || "منشور"} (${LANG_LABEL[lang]})`, hashtags: result.hashtags.length ? result.hashtags : d.hashtags, versions: [], status: d.status === "published" ? "draft" : d.status, publishedAt: "", publishedUrl: "", createdAt: new Date().toISOString() }));
+  const copy = addDraft(ctx, copyDraft(d, { lang, text: result.text, title: `${d.title || "منشور"} (${LANG_LABEL[lang]})`, hashtags: result.hashtags.length ? result.hashtags : d.hashtags }));
   ctx.toast(`انعملت نسخة ${LANG_LABEL[lang]} جديدة`);
   open(copy.id);
 }
@@ -169,13 +222,15 @@ function writeBox(ctx: Ctx, d: Draft): HTMLElement {
   const details = textArea(ui.details, (v) => (ui.details = v), { rows: 3, placeholder: "تفاصيل حقيقية بدك تنذكر: أرقام، قصة، أداة، نتيجة… (الذكاء الاصطناعي ما رح يخترع إشي)" });
   const length = ui.length || defaultLength(d.format);
   const go = async (): Promise<void> => {
-    const subject = topic.value.trim() || d.title;
-    if (!subject && !details.value.trim() && !d.text.trim()) return ctx.toast("اكتب عن شو المنشور أول.", "error");
+    const current = findDraft(ctx, d.id) ?? d;
+    const subject = topic.value.trim() || current.title;
+    if (!subject && !details.value.trim() && !current.text.trim()) return ctx.toast("اكتب عن شو المنشور أول.", "error");
     ui.details = details.value;
-    const rewriting = Boolean(d.text.trim()) && d.status !== "idea";
+    const rewriting = Boolean(current.text.trim()) && current.status !== "idea";
+    const before = lastVersion(ctx, d.id);
     const result = await runAi(ctx, "كتابة المنشور…", (cfg, progress) => writeDraft(ctx, cfg, d.id, { topic: subject, details: details.value, tone: ui.tone, length, progress }));
     if (!result) return;
-    Object.assign(ui, { note: rewriting ? "انكتب المنشور من جديد." : "", hooks: [], review: null, tags: [] });
+    Object.assign(ui, { note: rewriting ? "انكتب المنشور من جديد." : "", hooks: [], review: null, tags: [], undo: newVersion(ctx, d.id, before) });
     ctx.store.emit();
   };
   return h("div", { class: "write-box" },
@@ -194,15 +249,17 @@ function toolsBar(ctx: Ctx, d: Draft, open: (id: string) => void): HTMLElement {
   const s = ctx.store.state;
   const tool = (label: string, action: () => void, primary = false): HTMLElement => h("button", { type: "button", class: primary ? "small" : "secondary small", onclick: action }, label);
   const hooks = async (): Promise<void> => {
-    if (!d.text.trim()) return ctx.toast("اكتب نص أول.", "error");
-    const result = await runAi(ctx, "كتابة بدايات بديلة…", (cfg) => suggestHooks(d.text, d.lang, cfg));
+    const { text } = findDraft(ctx, d.id) ?? d;
+    if (!text.trim()) return ctx.toast("اكتب نص أول.", "error");
+    const result = await runAi(ctx, "كتابة بدايات بديلة…", (cfg) => suggestHooks(text, d.lang, cfg));
     if (!result) return;
     ui.hooks = result;
     ctx.store.emit();
   };
   const review = async (): Promise<void> => {
-    if (!d.text.trim()) return ctx.toast("اكتب نص أول.", "error");
-    const result = await runAi(ctx, "تقييم المنشور…", (cfg) => reviewPost(publishText(d), s.profile, s.content.settings, s.content.strategy, cfg));
+    const current = findDraft(ctx, d.id) ?? d;
+    if (!current.text.trim()) return ctx.toast("اكتب نص أول.", "error");
+    const result = await runAi(ctx, "تقييم المنشور…", (cfg) => reviewPost(publishText(current), s.profile, s.content.settings, s.content.strategy, cfg));
     if (!result) return;
     ui.review = result;
     ctx.store.emit();
@@ -229,8 +286,9 @@ function toolsBar(ctx: Ctx, d: Draft, open: (id: string) => void): HTMLElement {
 
 function aiResults(ctx: Ctx, d: Draft): HTMLElement | null {
   const parts: HTMLElement[] = [];
-  if (ui.note && d.versions.length > 0) {
-    parts.push(h("div", { class: "advice row tight wrap" }, h("span", {}, ui.note), h("button", { type: "button", class: "link", onclick: () => restoreVersion(ctx, d, d.versions.length - 1) }, "تراجع")));
+  const undo = ui.undo ? d.versions.indexOf(ui.undo) : -1;
+  if (ui.note) {
+    parts.push(h("div", { class: "advice row tight wrap" }, h("span", {}, ui.note), undo >= 0 ? h("button", { type: "button", class: "link", onclick: () => restoreVersion(ctx, d, undo) }, "تراجع") : null));
   }
   if (ui.hooks.length > 0) {
     parts.push(h("div", { class: "hooks" },
@@ -277,7 +335,7 @@ function hashtagEditor(ctx: Ctx, d: Draft): HTMLElement {
     if (values.length > 0) save([...d.hashtags, ...values]);
   };
   input.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" && e.key !== ",") return;
+    if (e.key !== "Enter" && e.key !== "," && e.key !== "،") return;
     e.preventDefault();
     add();
   });
@@ -298,13 +356,24 @@ function hashtagEditor(ctx: Ctx, d: Draft): HTMLElement {
 
 function slidesEditor(ctx: Ctx, d: Draft): HTMLElement {
   const set = (slides: Slide[], emit = true): void => patch(ctx, d.id, { slides }, emit);
+  const current = (): Slide[] => (findDraft(ctx, d.id) ?? d).slides;
+  const edit = (i: number, change: Partial<Slide>): void => {
+    set(current().map((x, j) => (j === i ? { ...x, ...change } : x)), false);
+    refreshLive(ctx, d.id);
+  };
+  const swap = (a: number, b: number): void => {
+    const slides = current();
+    set(slides.map((x, j) => (j === a ? slides[b]! : j === b ? slides[a]! : x)));
+  };
   const outline = async (): Promise<void> => {
-    if (!d.text.trim()) return ctx.toast("اكتب نص المنشور أول.", "error");
-    const slides = await runAi(ctx, "تجهيز الشرائح…", (cfg) => carouselOutline(d.text, d.lang, cfg));
+    const { text } = findDraft(ctx, d.id) ?? d;
+    if (!text.trim()) return ctx.toast("اكتب نص المنشور أول.", "error");
+    if (current().some((x) => x.title || x.body) && !(await confirmDialog({ title: "نبدّل الشرائح الموجودة؟", message: "الشرائح اللي عندك رح تنشال وينحط مكانها شرائح جديدة من النص.", confirm: "بدّلها", danger: true }))) return;
+    const slides = await runAi(ctx, "تجهيز الشرائح…", (cfg) => carouselOutline(text, d.lang, cfg));
     if (slides) set(slides);
   };
   const exportAs = async (kind: "pdf" | "zip"): Promise<void> => {
-    const slides = d.slides.filter((x) => x.title || x.body);
+    const slides = current().filter((x) => x.title.trim() || x.body.trim());
     if (slides.length === 0) return ctx.toast("ما في شرائح.", "error");
     const author = ownerName(ctx, d.lang);
     const bytes = await ctx.busy("رسم الشرائح…", () => (kind === "pdf" ? slidesPdf(slides, d.lang, author) : slidesZip(slides, d.lang, author)));
@@ -313,16 +382,16 @@ function slidesEditor(ctx: Ctx, d: Draft): HTMLElement {
   return h("div", { class: "panel-section" },
     h("div", { class: "card-head" }, h("h3", {}, `شرائح الكاروسيل (${d.slides.length})`), h("button", { type: "button", class: "secondary small", onclick: () => void outline() }, icon("spark"), "اعملها من النص")),
     d.slides.length === 0 ? h("p", { class: "empty-line" }, "ما في شرائح لسا. خلّي الذكاء الاصطناعي يعملها من النص أو ضيفها بإيدك.") : h("ol", { class: "slides" }, d.slides.map((sl, i) => h("li", { class: "slide" },
-      h("input", { type: "text", value: sl.title, placeholder: i === 0 ? "عنوان الغلاف" : "عنوان الشريحة", dir: "auto", "aria-label": `عنوان الشريحة ${i + 1}`, onchange: (e: Event) => set(d.slides.map((x, j) => (j === i ? { ...x, title: (e.target as HTMLInputElement).value } : x)), false) }),
-      h("textarea", { rows: 2, placeholder: "النص", dir: "auto", "aria-label": `نص الشريحة ${i + 1}`, onchange: (e: Event) => set(d.slides.map((x, j) => (j === i ? { ...x, body: (e.target as HTMLTextAreaElement).value } : x)), false) }, sl.body),
+      h("input", { type: "text", value: sl.title, placeholder: i === 0 ? "عنوان الغلاف" : "عنوان الشريحة", dir: "auto", "aria-label": `عنوان الشريحة ${i + 1}`, onchange: (e: Event) => edit(i, { title: (e.target as HTMLInputElement).value }) }),
+      h("textarea", { rows: 2, placeholder: "النص", dir: "auto", "aria-label": `نص الشريحة ${i + 1}`, onchange: (e: Event) => edit(i, { body: (e.target as HTMLTextAreaElement).value }) }, sl.body),
       h("div", { class: "row tight" },
-        h("button", { type: "button", class: "icon-btn", "aria-label": "لفوق", disabled: i === 0, onclick: () => set(d.slides.map((x, j) => (j === i - 1 ? d.slides[i]! : j === i ? d.slides[i - 1]! : x))) }, "↑"),
-        h("button", { type: "button", class: "icon-btn", "aria-label": "لتحت", disabled: i === d.slides.length - 1, onclick: () => set(d.slides.map((x, j) => (j === i + 1 ? d.slides[i]! : j === i ? d.slides[i + 1]! : x))) }, "↓"),
-        h("button", { type: "button", class: "icon-btn", "aria-label": "احذف الشريحة", onclick: () => set(d.slides.filter((_, j) => j !== i)) }, icon("trash")),
+        h("button", { type: "button", class: "icon-btn", "aria-label": "لفوق", disabled: i === 0, onclick: () => swap(i, i - 1) }, "↑"),
+        h("button", { type: "button", class: "icon-btn", "aria-label": "لتحت", disabled: i === d.slides.length - 1, onclick: () => swap(i, i + 1) }, "↓"),
+        h("button", { type: "button", class: "icon-btn", "aria-label": "احذف الشريحة", onclick: () => set(current().filter((_, j) => j !== i)) }, icon("trash")),
       ),
     ))),
     h("div", { class: "row" },
-      h("button", { type: "button", class: "secondary small", disabled: d.slides.length >= 20, onclick: () => set([...d.slides, { title: "", body: "" }]) }, icon("plus"), "شريحة"),
+      h("button", { type: "button", class: "secondary small", disabled: d.slides.length >= 20, onclick: () => set([...current(), { title: "", body: "" }]) }, icon("plus"), "شريحة"),
       h("button", { type: "button", class: "small", disabled: d.slides.length === 0, onclick: () => void exportAs("pdf") }, icon("download"), "نزّل PDF للنشر"),
       h("button", { type: "button", class: "secondary small", disabled: d.slides.length === 0, onclick: () => void exportAs("zip") }, "نزّل كصور"),
     ),
@@ -331,15 +400,15 @@ function slidesEditor(ctx: Ctx, d: Draft): HTMLElement {
 }
 
 function pollEditor(ctx: Ctx, d: Draft): HTMLElement {
-  const options = [...d.pollOptions, "", "", "", ""].slice(0, 4);
+  const save = (changes: Partial<Draft>): void => {
+    patch(ctx, d.id, changes, false);
+    emitSoon(ctx);
+  };
+  const options: HTMLInputElement[] = [...d.pollOptions, "", "", "", ""].slice(0, 4).map((o) => textInput(o, () => save({ pollOptions: options.map((x) => x.value.trim().slice(0, 30)).filter(Boolean) }), { maxlength: 30, dir: "auto" }));
   return h("div", { class: "panel-section" },
     h("h3", {}, "الاستطلاع"),
-    field("السؤال (140 حرف)", textInput(d.pollQuestion, (v) => patch(ctx, d.id, { pollQuestion: v.slice(0, 140) }), { maxlength: 140, dir: "auto" })),
-    h("div", { class: "form-grid narrow" }, options.map((o, i) => field(`خيار ${i + 1}${i < 2 ? "" : " (اختياري)"}`, textInput(o, (v) => {
-      const next = [...options];
-      next[i] = v.slice(0, 30);
-      patch(ctx, d.id, { pollOptions: next.filter((x) => x.trim()) });
-    }, { maxlength: 30, dir: "auto" })))),
+    field("السؤال (140 حرف)", textInput(d.pollQuestion, (v) => save({ pollQuestion: v.slice(0, 140) }), { maxlength: 140, dir: "auto" })),
+    h("div", { class: "form-grid narrow" }, options.map((o, i) => field(`خيار ${i + 1}${i < 2 ? "" : " (اختياري)"}`, o))),
     h("p", { class: "hint" }, "LinkedIn ما بيسمح نعبّي الاستطلاع تلقائيًا، فانسخ السؤال والخيارات لما تنشر."),
   );
 }
@@ -353,7 +422,8 @@ function imageEditor(ctx: Ctx, d: Draft): HTMLElement {
   const prompt = textArea(d.imagePrompt, (v) => patch(ctx, d.id, { imagePrompt: v }, false), { rows: 5, dir: "ltr", placeholder: "Describe the image in English: subject, composition, light, colors, mood…" });
   const overlay = textInput(d.imageText, (v) => patch(ctx, d.id, { imageText: v.slice(0, 120) }, false), { maxlength: 120, dir: "auto", placeholder: "اتركه فاضي لصورة بدون كتابة" });
   const run = async (fromPrompt: boolean): Promise<void> => {
-    if (!d.text.trim() && !d.title.trim()) return ctx.toast("اكتب نص المنشور أول، عشان الصورة تطلع عنه.", "error");
+    const current = findDraft(ctx, d.id) ?? d;
+    if (!current.text.trim() && !current.title.trim()) return ctx.toast("اكتب نص المنشور أول، عشان الصورة تطلع عنه.", "error");
     const custom = prompt.value.trim();
     if (fromPrompt && !custom) return ctx.toast("اكتب وصف للصورة أول.", "error");
     patch(ctx, d.id, { imagePrompt: custom, imageText: overlay.value.trim().slice(0, 120) }, false);
@@ -438,7 +508,7 @@ function versionsList(ctx: Ctx, d: Draft): HTMLElement {
     h("div", { class: "card-head" }, h("h3", {}, `النسخ السابقة (${d.versions.length})`), h("button", { type: "button", class: "secondary small", disabled: !d.text.trim(), onclick: snapshot }, "احفظ نسخة هلأ")),
     d.versions.length === 0 ? h("p", { class: "muted small" }, "كل ما الذكاء الاصطناعي يعدّل النص، النسخة القديمة بتنحفظ هون وبتقدر ترجعلها.") : h("ul", { class: "versions" }, [...d.versions].map((v, i) => ({ v, i })).reverse().map(({ v, i }) => h("li", {},
       h("details", {},
-        h("summary", {}, `${v.at.slice(0, 16).replace("T", " ")} · ${SOURCE[v.source] ?? v.source} · ${fmtNumber(v.text.length)} حرف`),
+        h("summary", {}, `${localStamp(v.at)} · ${SOURCE[v.source] ?? v.source} · ${fmtNumber(v.text.length)} حرف`),
         h("pre", { dir: "auto" }, v.text),
       ),
       h("button", { type: "button", class: "secondary small", onclick: () => restoreVersion(ctx, d, i) }, "رجّعها"),
@@ -447,54 +517,51 @@ function versionsList(ctx: Ctx, d: Draft): HTMLElement {
 }
 
 function publishPanel(ctx: Ctx, d: Draft): HTMLElement {
-  const text = publishText(d);
+  const empty = !d.text.trim();
+  const text = (): string => publishText(findDraft(ctx, d.id) ?? d);
   const copy = async (): Promise<void> => {
-    const ok = await copyText(text);
+    const ok = await copyText(text());
     ctx.toast(ok ? "انسخ النص. الصقه على LinkedIn" : "ما قدرت أنسخ. ظلّل النص وانسخه بإيدك", ok ? "ok" : "error");
   };
-  const open = h("a", { class: "button", href: shareUrl(text), target: "_blank", rel: "noopener noreferrer" }, icon("external"), "انسخ وافتح LinkedIn");
-  open.addEventListener("click", () => void copyText(text));
+  const open = h("a", { class: "button", href: shareUrl(text()), target: "_blank", rel: "noopener noreferrer" }, icon("external"), "انسخ وافتح LinkedIn");
+  open.addEventListener("click", () => {
+    const value = text();
+    open.href = shareUrl(value);
+    void copyText(value).then((ok) => {
+      if (!ok) ctx.toast("ما قدرت أنسخ. ظلّل النص وانسخه بإيدك", "error");
+    });
+  });
   const url = textInput(ui.publishUrl || d.publishedUrl, (v) => (ui.publishUrl = v), { type: "url", placeholder: "رابط المنشور بعد النشر (اختياري)", dir: "ltr" });
   const markPublished = (): void => {
     const link = url.value.trim();
     if (link && !/^https:\/\/(www\.)?linkedin\.com\//i.test(link)) return ctx.toast("الرابط لازم يكون من linkedin.com", "error");
-    const at = new Date().toISOString();
-    const post: Post = { id: manualPostId(d.id), at, text, url: link, sharedUrl: "", media: d.imageId || d.slides.length ? "local" : "", origin: "manual", metrics: null };
-    ctx.store.update((s) => {
-      s.content.drafts = s.content.drafts.map((x) => (x.id === d.id ? { ...x, status: "published", publishedAt: at, publishedUrl: link, updatedAt: at } : x));
-      s.content.posts = [post, ...s.content.posts.filter((p) => p.id !== post.id)];
-    }, { recompute: false });
+    ctx.store.update((s) => setDraftStatus(s.content, d.id, "published", new Date().toISOString(), link), { recompute: false });
     ui.publishUrl = "";
     ctx.toast("تمام! انضاف لمنشوراتك");
   };
-  const unpublish = (): void => {
-    ctx.store.update((s) => {
-      s.content.drafts = s.content.drafts.map((x) => (x.id === d.id ? { ...x, status: "ready", publishedAt: "", publishedUrl: "" } : x));
-      s.content.posts = s.content.posts.filter((p) => p.id !== manualPostId(d.id));
-    }, { recompute: false });
-  };
+  const unpublish = (): void => ctx.store.update((s) => setDraftStatus(s.content, d.id, "ready", new Date().toISOString()), { recompute: false });
   const blocked = postChecks(d).some((c) => c.level === "bad");
   return h("section", { class: "card publish", id: "ed-publish" },
     h("h2", { class: "with-icon" }, icon("send"), "النشر"),
     d.status === "published"
       ? h("div", { class: "panel-section" },
-          h("p", {}, badge("منشور", "good"), " ", d.publishedAt.slice(0, 10)),
+          h("p", {}, badge("منشور", "good"), " ", localDay(d.publishedAt)),
           d.publishedUrl ? h("a", { href: d.publishedUrl, target: "_blank", rel: "noopener noreferrer" }, "افتح المنشور على LinkedIn") : null,
           h("button", { type: "button", class: "link", onclick: unpublish }, "رجّعها مش منشورة"),
         )
       : h("div", { class: "panel-section" },
           h("ol", { class: "how" },
             h("li", {}, "اضغط \"انسخ وافتح LinkedIn\". النص بينسخ وبتفتح نافذة النشر."),
-            d.imageId ? h("li", {}, "نزّل الصورة وضيفها للمنشور.") : d.format === "carousel" ? h("li", {}, "نزّل ملف الـ PDF وارفعه كـ Document.") : null,
+            d.format === "carousel" ? h("li", {}, "نزّل ملف الـ PDF وارفعه كـ Document.") : d.imageId && d.format !== "poll" ? h("li", {}, "نزّل الصورة وضيفها للمنشور.") : null,
             h("li", {}, "راجع وانشر بإيدك. إحنا ما بننشر إشي لحالنا."),
             h("li", {}, "ارجع هون وعلّمها منشورة."),
           ),
           h("div", { class: "row" },
             blocked ? h("button", { type: "button", disabled: true }, "صلّح المشاكل أول") : open,
-            h("button", { type: "button", class: "secondary", disabled: !text, onclick: () => void copy() }, icon("copy"), "انسخ النص بس"),
+            h("button", { type: "button", class: "secondary", disabled: empty, onclick: () => void copy() }, icon("copy"), "انسخ النص بس"),
           ),
           field("بعد ما تنشر", url),
-          h("button", { type: "button", class: "secondary", disabled: !text, onclick: markPublished }, icon("check"), "علّمها منشورة"),
+          h("button", { type: "button", class: "secondary", disabled: empty, onclick: markPublished }, icon("check"), "علّمها منشورة"),
         ),
   );
 }
@@ -514,7 +581,7 @@ export function renderEditor(ctx: Ctx, id: string, close: () => void, open: (id:
     updateDraft(ctx, id, (x) => ({ ...x, text: area.value }), false);
     refreshLive(ctx, id);
   });
-  area.addEventListener("change", () => ctx.store.emit());
+  area.addEventListener("change", () => emitSoon(ctx));
 
   const langs = h("div", { class: "segmented", role: "group", "aria-label": "اللغة" }, (Object.entries(LANG_LABEL) as Array<[ContentLang, string]>).map(([k, label]) =>
     h("button", { type: "button", "aria-pressed": String(d.lang === k), onclick: () => patch(ctx, id, { lang: k }) }, label)));
@@ -524,7 +591,8 @@ export function renderEditor(ctx: Ctx, id: string, close: () => void, open: (id:
     close();
   };
   const duplicate = (): void => {
-    const copy = addDraft(ctx, newDraft({ ...d, id: newId("d"), title: `${d.title || "منشور"} (نسخة)`, versions: [], status: d.status === "published" ? "draft" : d.status, publishedAt: "", publishedUrl: "", createdAt: new Date().toISOString() }));
+    const current = findDraft(ctx, id) ?? d;
+    const copy = addDraft(ctx, copyDraft(current, { title: `${current.title || "منشور"} (نسخة)` }));
     open(copy.id);
   };
   const datalist = h("datalist", { id: "pillar-list" }, pillars.map((p) => h("option", { value: p })));
@@ -535,7 +603,13 @@ export function renderEditor(ctx: Ctx, id: string, close: () => void, open: (id:
     h("button", { type: "button", "aria-pressed": String(ui.mobile), onclick: () => { ui.mobile = true; refreshLive(ctx, id); ctx.store.emit(); } }, "موبايل"),
     h("button", { type: "button", "aria-pressed": String(!ui.mobile), onclick: () => { ui.mobile = false; refreshLive(ctx, id); ctx.store.emit(); } }, "كمبيوتر"));
 
-  const jump = (target: string): void => document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const jump = (target: string): void => {
+    setTimeout(() => document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
+  const save = (changes: Partial<Draft>): void => {
+    patch(ctx, id, changes, false);
+    emitSoon(ctx);
+  };
   const sections: Array<[string, string]> = [["ed-text", "النص"], ["ed-tags", d.format === "carousel" ? "الشرائح" : d.format === "poll" ? "الاستطلاع" : "الهاشتاغات"], ["ed-image", "الصورة"], ["ed-preview", "المعاينة"], ["ed-publish", "النشر"], ["ed-notes", "الملاحظات"]];
   const checks = postChecks(d);
   const blockedNow = checks.some((c) => c.level === "bad");
@@ -544,7 +618,7 @@ export function renderEditor(ctx: Ctx, id: string, close: () => void, open: (id:
       h("button", { type: "button", class: "secondary small", onclick: close }, icon("back"), "رجوع للوحة"),
       d.seriesId && seriesLabel(ctx, d) ? badge(`سلسلة: ${seriesLabel(ctx, d)}`, "series") : null,
       badge(STATUS_LABEL[d.status], d.status === "published" ? "good" : d.status === "scheduled" || d.status === "ready" ? "series" : ""),
-      h("input", { type: "text", class: "title-input", value: d.title, placeholder: "عنوان داخلي للمسودة", "aria-label": "عنوان المسودة", dir: "auto", onchange: (e: Event) => patch(ctx, id, { title: (e.target as HTMLInputElement).value }) }),
+      h("input", { type: "text", class: "title-input", value: d.title, placeholder: "عنوان داخلي للمسودة", "aria-label": "عنوان المسودة", dir: "auto", onchange: (e: Event) => save({ title: (e.target as HTMLInputElement).value }) }),
       h("div", { class: "row tight" },
         h("button", { type: "button", class: "secondary small", onclick: duplicate }, icon("copy"), "نسخة"),
         h("button", { type: "button", class: "danger small", onclick: () => void remove() }, icon("trash"), "احذف"),
@@ -557,13 +631,10 @@ export function renderEditor(ctx: Ctx, id: string, close: () => void, open: (id:
           h("div", { class: "meta-grid" },
             field("اللغة", langs),
             field("النوع", select(POST_FORMATS.map((f): [string, string] => [f, FORMAT_LABEL[f]]), d.format, (v) => patch(ctx, id, { format: v as Draft["format"] }))),
-            field("المحور", h("input", { type: "text", list: "pillar-list", value: d.pillar, placeholder: "مثال: خبرات تقنية", onchange: (e: Event) => patch(ctx, id, { pillar: (e.target as HTMLInputElement).value.trim() }) })),
-            field("الحالة", select(DRAFT_STATUSES.map((st): [string, string] => [st, STATUS_LABEL[st]]), d.status, (v) => patch(ctx, id, { status: v as Draft["status"] }))),
+            field("المحور", h("input", { type: "text", list: "pillar-list", value: d.pillar, placeholder: "مثال: خبرات تقنية", onchange: (e: Event) => save({ pillar: (e.target as HTMLInputElement).value.trim() }) })),
+            field("الحالة", select(DRAFT_STATUSES.map((st): [string, string] => [st, STATUS_LABEL[st]]), d.status, (v) => ctx.store.update((s) => setDraftStatus(s.content, id, v as Draft["status"], new Date().toISOString()), { recompute: false }))),
             field("موعد النشر", h("div", { class: "date-pick" },
-              h("input", { type: "date", value: d.scheduledFor, "aria-label": "موعد النشر", onchange: (e: Event) => {
-                const value = (e.target as HTMLInputElement).value;
-                patch(ctx, id, { scheduledFor: value, status: value && (d.status === "ready" || d.status === "draft") && d.text.trim() ? "scheduled" : d.status });
-              } }),
+              dateInput(ctx, d.scheduledFor, "موعد النشر", (v) => updateDraft(ctx, id, (x) => ({ ...x, ...dateChange(x, v) }), false)),
               d.status !== "published" ? h("button", { type: "button", class: "link", onclick: () => {
                 const [date] = nextDates(ctx, 1);
                 if (!date) return ctx.toast("ما لقيت يوم فاضي.", "error");

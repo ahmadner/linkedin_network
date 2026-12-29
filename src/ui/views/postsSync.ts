@@ -1,13 +1,15 @@
 import type { HelloResponse, PostsJob } from "../../../extension/src/protocol";
-import { mergeSyncedPosts } from "../../core/content";
+import { localStamp, mergeSyncedPosts, postsSince } from "../../core/content";
 import { cancelPostsSync, collectPosts, detectExtension, postsSyncStatus, startPostsSync, supportsPosts } from "../../linkedin/bridge";
 import { type Ctx } from "../context";
-import { fmtNumber, h } from "../dom";
-import { arabicError } from "../errors";
+import { fmtNumber, h, whenIdle } from "../dom";
+import { arabicError, errorText } from "../errors";
 import { icon } from "../icons";
+import { emitSoon } from "./editor";
 
 const POLL_MS = 3000;
 const RECENT_DAYS = 90;
+const MAX_POLL_ERRORS = 5;
 
 interface SyncUi {
   detected: boolean;
@@ -19,6 +21,17 @@ interface SyncUi {
 
 const ui: SyncUi = { detected: false, hello: null, job: null, all: false, merging: false };
 let poller: ReturnType<typeof setInterval> | undefined;
+let pollErrors = 0;
+let emitPending = false;
+
+function emitWhenIdle(ctx: Ctx): void {
+  if (emitPending) return;
+  emitPending = true;
+  whenIdle(() => {
+    emitPending = false;
+    emitSoon(ctx);
+  });
+}
 
 const STATE_TEXT: Record<PostsJob["state"], string> = {
   running: "بقرأ منشوراتك من LinkedIn",
@@ -44,7 +57,8 @@ async function finish(ctx: Ctx, job: PostsJob): Promise<void> {
       s.content.posts = merged.posts;
       s.content.postsSyncedAt = job.finishedAt;
       result = merged;
-    }, { recompute: false });
+    }, { recompute: false, emit: false });
+    emitWhenIdle(ctx);
     ctx.toast(`تم: ${fmtNumber(synced.length)} منشور انقرأ، ${fmtNumber(result.added)} جديد، و${fmtNumber(result.updated)} تحدّثت أرقامه`);
   } finally {
     ui.merging = false;
@@ -53,16 +67,25 @@ async function finish(ctx: Ctx, job: PostsJob): Promise<void> {
 
 function poll(ctx: Ctx): void {
   if (poller) return;
+  pollErrors = 0;
   poller = setInterval(() => {
     void postsSyncStatus().then(async (job) => {
+      pollErrors = 0;
       const changed = job?.updatedAt !== ui.job?.updatedAt || job?.state !== ui.job?.state;
       ui.job = job;
       if (!job || job.state !== "running") {
         stopPolling();
         if (job?.state === "done") await finish(ctx, job);
       }
-      if (changed) ctx.store.emit();
-    }).catch(() => stopPolling());
+      if (changed) emitWhenIdle(ctx);
+    }).catch((error: unknown) => {
+      pollErrors += 1;
+      if (pollErrors < MAX_POLL_ERRORS || !poller) return;
+      stopPolling();
+      ui.job = null;
+      ctx.toast(errorText(error), "error");
+      emitWhenIdle(ctx);
+    });
   }, POLL_MS);
 }
 
@@ -74,13 +97,12 @@ function detect(ctx: Ctx): void {
     ui.job = hello?.postsJob ?? null;
     if (ui.job?.state === "running") poll(ctx);
     else if (ui.job?.state === "done") await finish(ctx, ui.job);
-    ctx.store.emit();
+    emitWhenIdle(ctx);
   });
 }
 
 function sinceDate(ctx: Ctx): string {
-  if (ui.all || !ctx.store.state.content.postsSyncedAt) return "";
-  return new Date(Date.now() - RECENT_DAYS * 86_400_000).toISOString().slice(0, 10);
+  return ui.all ? "" : postsSince(ctx.store.state.content.postsSyncedAt, new Date(), RECENT_DAYS);
 }
 
 async function start(ctx: Ctx): Promise<void> {
@@ -127,7 +149,7 @@ export function postsSyncCard(ctx: Ctx): HTMLElement {
   all.addEventListener("change", () => (ui.all = all.checked));
   return h("section", { class: "card" }, head,
     h("p", { class: "muted small" }, "بتقرأ منشوراتك بس (مش منشورات غيرك) من صفحة الـ Activity بحسابك، صفحة صفحة وبهدوء. إذا سكّرت المتصفح بتكمّل من حيث وقفت. ما بتنشر ولا بتغيّر إشي."),
-    h("p", { class: "muted small" }, synced ? `آخر سحب: ${synced.slice(0, 16).replace("T", " ")}. السحب الجاي بيجيب المنشورات الجديدة وبيحدّث أرقام آخر ${RECENT_DAYS} يوم.` : "أول مرة بيسحب كل منشوراتك."),
+    h("p", { class: "muted small" }, synced ? `آخر سحب: ${localStamp(synced)}. السحب الجاي بيجيب المنشورات الجديدة وبيحدّث أرقام آخر ${RECENT_DAYS} يوم.` : "أول مرة بيسحب كل منشوراتك."),
     h("label", { class: "check" }, all, "اسحب كل المنشورات من الأول"),
     ui.job ? statusLine(ui.job) : null,
     h("div", { class: "row" },
