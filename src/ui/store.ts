@@ -19,6 +19,7 @@ export class Store {
   private current: AppState;
   private cached: { analysis: Analysis; today: string } | null = null;
   private readonly listeners = new Set<Listener>();
+  private stored: boolean;
   private readonly saved = new Map<StatePart, unknown>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private saving: Promise<void> = Promise.resolve();
@@ -31,7 +32,8 @@ export class Store {
 
   constructor(initial?: AppState) {
     this.current = initial ?? emptyState();
-    if (initial) this.markSaved(STATE_PARTS);
+    this.stored = initial !== undefined;
+    this.markSaved(STATE_PARTS);
   }
 
   static async open(): Promise<Store> {
@@ -149,12 +151,13 @@ export class Store {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (this.loadError) return;
-    const tokens = STATE_PARTS.map((part) => [part, this.token(part)] as const).filter(([part, token]) => this.saved.get(part) !== token);
+    const tokens = STATE_PARTS.map((part) => [part, this.token(part)] as const).filter(([part, token]) => !this.stored || this.saved.get(part) !== token);
     const changed = tokens.map(([part]) => part);
     const parts: Partial<AppState> = {};
     for (const part of changed) copyPart(this.current, parts, part);
     try {
       if (changed.length > 0) await saveStoredParts(parts);
+      this.stored = true;
       for (const [part, token] of tokens) this.saved.set(part, token);
       this.saveError = "";
       this.savedAt = new Date().toLocaleTimeString();
@@ -172,6 +175,7 @@ export class Store {
     try {
       const stored = reviveState({ ...emptyState(), ...(await loadStoredParts(parts)) });
       if (!stored) return;
+      this.stored = true;
       const clean = parts.filter((part) => this.saved.get(part) === this.token(part) && before.get(part) === this.token(part));
       for (const part of clean) copyPart(stored, this.current, part);
       this.markSaved(clean);

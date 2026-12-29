@@ -239,6 +239,20 @@ describe("store", () => {
     expect(reopened.state).toEqual(a.state);
   });
 
+  it("fills an empty tab when another tab saves the first data", async () => {
+    const a = await Store.open();
+    const b = await Store.open();
+    a.replace(synced([person("bob", "Bob")]));
+    await settle();
+    expect(b.state.dataset.connections).toHaveLength(1);
+    b.update((s) => (s.profile.me.full_name = "Ahmad"));
+    await settle();
+    expect(db.writes.at(-1)).toEqual(["profile"]);
+    const reopened = await Store.open();
+    expect(reopened.loadError).toBe("");
+    expect(reopened.state.dataset.connections).toHaveLength(1);
+  });
+
   it("recomputes the analysis when the day changes", async () => {
     vi.setSystemTime(new Date(2026, 1, 1, 12));
     const store = new Store(synced([person("bob", "Bob")], [{ id: "m", conversationId: "c", at: "2026-01-30T10:00:00Z", from: { name: "Bob Test", slug: "bob" }, to: [{ name: "Me", slug: "me" }], content: "hi" }]));
