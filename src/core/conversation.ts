@@ -1,3 +1,4 @@
+import { sameMoment } from "./inbox";
 import type { ConversationAnalysis, ConversationStage, ConversationTone, StoredMessage } from "./types";
 
 export const STAGES: ConversationStage[] = ["intro", "in_progress", "opportunity", "waiting_them", "waiting_me", "gone_cold", "closed"];
@@ -17,7 +18,7 @@ export const TONE_LABEL: Record<ConversationTone, string> = { positive: "إيج�
 
 export function isStale(analysis: ConversationAnalysis, history: StoredMessage[]): boolean {
   const last = history[history.length - 1];
-  return analysis.messageCount !== history.length || analysis.lastMessageAt !== (last?.at ?? "");
+  return analysis.messageCount !== history.length || !sameMoment(analysis.lastMessageAt, last?.at ?? "");
 }
 
 export function awaitingMyReply(history: StoredMessage[]): boolean {

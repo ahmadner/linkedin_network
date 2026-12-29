@@ -11,6 +11,7 @@ const HOUR_MS = 3_600_000;
 const WEEKS = 12;
 const MONTHS = 12;
 const WINDOW = 90;
+const ACTIVITY_DAYS = 28;
 const SETTLE_DAYS = 7;
 const FRESH_DAYS = 30;
 const STALE_DATA_DAYS = 7;
@@ -45,6 +46,12 @@ export interface WeekPoint {
   messaged: number;
   heard: number;
   posts: number;
+}
+
+export interface Activity {
+  messaged: number;
+  heard: number;
+  previousMessaged: number;
 }
 
 export interface ReplyRate {
@@ -129,6 +136,7 @@ export interface Step {
 
 export interface Insights {
   weeks: WeekPoint[];
+  activity: Activity;
   replies: ReplyRate;
   speed: ReplySpeed;
   backlog: Backlog;
@@ -196,6 +204,22 @@ export function weeklyPulse(messages: StoredMessage[], posts: Post[], today: str
     if (i !== undefined) points[i]!.posts += 1;
   }
   return points.map((p, i) => ({ ...p, messaged: messaged[i]!.size, heard: heard[i]!.size }));
+}
+
+export function recentActivity(messages: StoredMessage[], today: string, days = ACTIVITY_DAYS): Activity {
+  const from = shift(today, -days);
+  const previousFrom = shift(from, -days);
+  const messaged = new Set<string>();
+  const heard = new Set<string>();
+  const previous = new Set<string>();
+  for (const m of messages) {
+    const day = m.at.slice(0, 10);
+    const now = inRange(day, from, today);
+    if (!now && !(m.outgoing && inRange(day, previousFrom, from))) continue;
+    if (!m.outgoing) heard.add(partyKey(m.from));
+    else for (const p of m.to) (now ? messaged : previous).add(partyKey(p));
+  }
+  return { messaged: messaged.size, heard: heard.size, previousMessaged: previous.size };
 }
 
 export function replyRate(messages: StoredMessage[], today: string, days = WINDOW): ReplyRate {
@@ -412,9 +436,10 @@ export function nextSteps(i: Omit<Insights, "steps">, profile: Profile): Step[] 
 
 export function buildInsights(input: InsightInput): Insights {
   const { contacts, messages, posts, drafts, postsPerWeek, profile, dataAt, today, analyses = {}, inbox = {} } = input;
-  const suggestions = suggestPeople(contacts, 200).filter((s) => !awaitingMe(s.contact));
+  const suggestions = suggestPeople(contacts.filter((c) => !awaitingMe(c)), contacts.length);
   const base: Omit<Insights, "steps"> = {
     weeks: weeklyPulse(messages, posts, today),
+    activity: recentActivity(messages, today),
     replies: replyRate(messages, today),
     speed: replySpeed(messages, today),
     backlog: replyBacklog(contacts),
