@@ -1,7 +1,7 @@
 import type { JobStatus, SyncOptions } from "../../extension/src/protocol";
-import { mergeSync, type SyncPayload } from "../core/dataset";
+import { mergeSync, needsHistory, type SyncPayload } from "../core/dataset";
 import { cleanProfileUrl } from "../core/text";
-import { cancelSync, clearExtensionData, collectResult, detectExtension, startSync, syncStatus } from "../linkedin/bridge";
+import { cancelSync, clearExtensionData, collectResult, detectExtension, startSync, supportsHistory, syncStatus } from "../linkedin/bridge";
 import { badge, type Ctx } from "./context";
 import { fmtNumber, h, whenIdle } from "./dom";
 import { arabicError, errorText } from "./errors";
@@ -11,6 +11,7 @@ export type ExtensionState = "unknown" | "ready" | "missing";
 export const linkedinSync = {
   state: "unknown" as ExtensionState,
   version: "",
+  history: false,
   job: null as JobStatus | null,
   autoPaused: "",
 };
@@ -90,6 +91,10 @@ async function finishSync(ctx: Ctx, job: JobStatus): Promise<void> {
       const known = new Set(s.dataset.connections.map((c) => cleanProfileUrl(c.profileUrl).slug).filter(Boolean));
       const before = s.dataset.messages.length;
       s.dataset = mergeSync(s.dataset, payload);
+      if (linkedinSync.history && job.options.messages && !job.since.newestMessageAt) {
+        s.dataset.sync.historyTriedAt = payload.collectedAt;
+        if (job.history) s.dataset.sync.historyAt = payload.collectedAt;
+      }
       people = payload.connections.filter((c) => !known.has(c.slug)).length;
       messages = s.dataset.messages.length - before;
     }, { emit: !auto });
@@ -145,6 +150,7 @@ export function detectSync(ctx: Ctx, rerender: () => void): Promise<void> {
     }
     linkedinSync.state = "ready";
     linkedinSync.version = hello.version;
+    linkedinSync.history = supportsHistory(hello);
     linkedinSync.job = hello.job;
     if (hello.job?.state === "running") poll(ctx, rerender);
     else if (hello.job?.state === "done" && hello.job.finishedAt > ctx.store.state.dataset.sync.lastSyncAt) void finishSync(ctx, hello.job).then(rerender);
@@ -172,8 +178,9 @@ export async function runSync(ctx: Ctx, rerender: () => void, options: ManualSyn
   const { sync } = ctx.store.state.dataset;
   if (!auto) linkedinSync.autoPaused = "";
   markSyncStart();
+  const full = linkedinSync.history && options.messages && needsHistory(sync, auto, Date.now());
   try {
-    const job = await startSync({ newestConnectionAt: sync.newestConnectionAt, newestMessageAt: sync.newestMessageAt }, { ...options, quick: auto });
+    const job = await startSync({ newestConnectionAt: sync.newestConnectionAt, newestMessageAt: full ? "" : sync.newestMessageAt }, { ...options, quick: auto });
     if (job && auto) autoJobs.add(job.id);
     else if (job) autoJobs.delete(job.id);
     linkedinSync.job = job;

@@ -153,6 +153,11 @@ export function cleanEmail(email: string): { email: string; valid: boolean } {
 const MEMBER_ID_SLUG = /^acoa[a-z0-9_-]{10,}$/i;
 const PLAIN_SLUG = /^[a-z0-9\-._]+$/i;
 
+export function connectionSlug(id: string): string {
+  const raw = (id || "").trim();
+  return MEMBER_ID_SLUG.test(raw) ? raw.toLowerCase() : canonicalSlug(raw);
+}
+
 export function canonicalSlug(slug: string): string {
   const raw = (slug || "").trim();
   if (!raw || MEMBER_ID_SLUG.test(raw)) return "";

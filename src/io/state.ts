@@ -380,6 +380,8 @@ function sanitizeState(sections: Sections): AppState {
       lastSyncAt: asString(sync.lastSyncAt, 40),
       newestConnectionAt: asString(sync.newestConnectionAt, 40),
       newestMessageAt: asString(sync.newestMessageAt, 40),
+      historyAt: asString(sync.historyAt, 40),
+      historyTriedAt: asString(sync.historyTriedAt, 40),
     },
     photos: sanitizePhotos(asRecord(sections.photos)),
   };

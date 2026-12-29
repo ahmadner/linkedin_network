@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { conversationIndex } from "../src/core/conversations";
-import { emptyDataset, mergeExport, mergeSync, sanitizeSyncPayload } from "../src/core/dataset";
+import { emptyDataset, mergeExport, mergeSync, needsHistory, sanitizeSyncPayload } from "../src/core/dataset";
 import { conversations } from "../src/core/inbox";
 import { analyze } from "../src/core/pipeline";
 import { sanitizeProfile } from "../src/core/profile";
@@ -116,6 +116,17 @@ describe("contacts that were already messaged are never a first contact", () => 
   });
 });
 
+describe("synced people whose profile link is a LinkedIn member id", () => {
+  it("are kept and matched to their messages by name", () => {
+    const payload = sanitizeSyncPayload({
+      owner: ME,
+      connections: [{ firstName: "Fadi", lastName: "Test", slug: "ACoAAB2222222222222222", headline: "Engineer at Acme", connectedAt: "2026-11-01", photo: "" }],
+      messages: [{ id: "m1", conversationId: "c1", at: "2026-11-20T09:00:00.000Z", from: ME, to: [{ name: "Fadi Test", slug: "ACoAAB2222222222222222" }], content: "hello" }],
+    });
+    expect(contacts(mergeSync(emptyDataset(), payload)).map((c) => [c.fullName, c.mode])).toEqual([["Fadi Test", "nudge"]]);
+  });
+});
+
 describe("contacts without messages stay a first contact", () => {
   it("does not hand messages of one contact to another with the same name", async () => {
     const dataset = await load({
@@ -134,5 +145,17 @@ describe("contacts without messages stay a first contact", () => {
     expect(bySlug.get("lina")!.mode).toBe("reconnect");
     expect(bySlug.get("omar")!.mode).toBe("cold");
     expect(conversationIndex(synced).of(bySlug.get("omar")!)).toHaveLength(0);
+  });
+});
+
+describe("full message history", () => {
+  it("is asked for until one full read finishes, at most once a day when automatic", () => {
+    const now = Date.parse("2026-12-29T12:00:00Z");
+    const { sync } = emptyDataset();
+    expect(needsHistory(sync, true, now)).toBe(true);
+    expect(needsHistory({ ...sync, historyTriedAt: "2026-12-29T11:00:00Z" }, true, now)).toBe(false);
+    expect(needsHistory({ ...sync, historyTriedAt: "2026-12-29T11:00:00Z" }, false, now)).toBe(true);
+    expect(needsHistory({ ...sync, historyTriedAt: "2026-12-28T11:00:00Z" }, true, now)).toBe(true);
+    expect(needsHistory({ ...sync, historyAt: "2026-12-01T00:00:00Z" }, false, now)).toBe(false);
   });
 });

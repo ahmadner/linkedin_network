@@ -1,6 +1,6 @@
 import { asRecord, asString } from "./profile";
-import { canonicalSlug, personKey, splitHeadline } from "./text";
-import type { Dataset, ExportImport, Party, RawConnection, StoredMessage } from "./types";
+import { canonicalSlug, connectionSlug, personKey, splitHeadline } from "./text";
+import type { Dataset, ExportImport, Party, RawConnection, StoredMessage, SyncState } from "./types";
 
 export interface SyncConnection {
   firstName: string;
@@ -35,7 +35,7 @@ export function emptyDataset(): Dataset {
     messages: [],
     invitations: [],
     importMeta: { exportImportedAt: "", exportLabel: "", headerFound: [], skippedRows: 0, filesFound: [], filesMissing: [], warnings: [] },
-    sync: { lastSyncAt: "", newestConnectionAt: "", newestMessageAt: "" },
+    sync: { lastSyncAt: "", newestConnectionAt: "", newestMessageAt: "", historyAt: "", historyTriedAt: "" },
     photos: {},
   };
 }
@@ -163,6 +163,14 @@ export function mergeExport(current: Dataset, imported: ExportImport): Dataset {
   });
 }
 
+const HISTORY_RETRY_MS = 24 * 60 * 60_000;
+
+export function needsHistory(sync: SyncState, auto: boolean, nowMs: number): boolean {
+  if (sync.historyAt) return false;
+  const tried = Date.parse(sync.historyTriedAt);
+  return !auto || !Number.isFinite(tried) || nowMs - tried >= HISTORY_RETRY_MS;
+}
+
 function maxIso(a: string, b: string): string {
   return a > b ? a : b;
 }
@@ -218,7 +226,7 @@ export function mergeSync(current: Dataset, payload: SyncPayload): Dataset {
     messages: added.length > 0 ? sortMessages([...current.messages, ...added]) : current.messages,
     invitations: current.invitations,
     importMeta: current.importMeta,
-    sync: { lastSyncAt: payload.collectedAt, newestConnectionAt: newestConnection, newestMessageAt: newestMessage },
+    sync: { ...current.sync, lastSyncAt: payload.collectedAt, newestConnectionAt: newestConnection, newestMessageAt: newestMessage },
     photos,
   });
 }
@@ -241,7 +249,7 @@ export function sanitizeSyncPayload(input: unknown): SyncPayload {
       .map((c) => ({
         firstName: asString(c.firstName, 200).trim(),
         lastName: asString(c.lastName, 200).trim(),
-        slug: canonicalSlug(asString(c.slug, 600)),
+        slug: connectionSlug(asString(c.slug, 600)),
         headline: asString(c.headline, 500).trim(),
         connectedAt: ISO_DAY.test(asString(c.connectedAt)) ? asString(c.connectedAt, 10) : "",
         photo: sanitizePhoto(asString(c.photo, 1000)),

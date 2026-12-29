@@ -125,6 +125,8 @@ function extensionCard(ctx: Ctx, rerender: () => void): HTMLElement {
 
   append(body, [
     h("p", {}, installed ? badge(`الإضافة مركّبة (v${linkedinSync.version})`, "good") : badge("الإضافة مش مركّبة أو مش مسموح لها بهاد الموقع", "bad")),
+    installed && !linkedinSync.history ? h("p", { class: "advice warn-note" }, `نسخة الإضافة عندك (v${linkedinSync.version}) بتجيب آخر المحادثات بس، فممكن ناس حكيت معهم يطلعوا "أول تواصل". نزّل النسخة الجديدة من هون وركّبها مكان القديمة، وبعدين حدّث الصفحة.`) : null,
+    installed && linkedinSync.history && !sync.historyAt ? h("p", { class: "advice" }, "المزامنة الجاية بتسحب كل رسائلك القديمة مرة وحدة، وبتاخذ كم دقيقة حسب عدد المحادثات.") : null,
     h("p", { class: "muted" }, sync.lastSyncAt
       ? `آخر مزامنة: ${sync.lastSyncAt.slice(0, 16).replace("T", " ")}. المزامنة الجاية بتسحب بس الأشخاص والرسائل الأحدث من هيك.`
       : "ما في مزامنة لسا. أول مزامنة بتسحب كل شي، فالأفضل ترفع الـ Export أول."),

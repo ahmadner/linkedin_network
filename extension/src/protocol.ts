@@ -52,6 +52,7 @@ export interface JobStatus {
   owner: Owner;
   counts: { connections: number; conversations: number; messages: number };
   cursor: { connectionsStart: number; conversationsBefore: number; conversationIndex: number };
+  history?: boolean;
   notes: string[];
   error: string;
 }
