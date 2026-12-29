@@ -16,6 +16,7 @@ import { textDir } from "../analysis";
 import { ago, avatar, badge, exportLinks, noData, runAi, type Ctx } from "../context";
 import { copyText, fmtNumber, h, select } from "../dom";
 import { icon, type IconName } from "../icons";
+import { localStamp } from "../localTime";
 import { openContact } from "./contacts";
 import { openConversation } from "./messages";
 import { queueMessages } from "./outreach";
@@ -154,7 +155,14 @@ function track(ctx: Ctx, b: Brief, patch: Partial<TrackedOpportunity> = {}): voi
   }, { recompute: false });
 }
 
+function undoMeeting(ctx: Ctx, contactId: string, stage: OppStage): void {
+  const current = ctx.store.state.tracking[contactId];
+  if (!current || stage === "closed" || stage === "meeting" || current.status !== STAGE_TRACKING.meeting) return;
+  ctx.store.update((s) => (s.tracking[contactId] = { ...current, status: STAGE_TRACKING[stage] ?? "Not started" }), { emit: false });
+}
+
 function setStage(ctx: Ctx, record: TrackedOpportunity, stage: OppStage): void {
+  undoMeeting(ctx, record.contactId, stage);
   ctx.store.update((s) => {
     const current = s.opportunities[record.id];
     if (current) s.opportunities[record.id] = { ...current, stage, updatedAt: new Date().toISOString() };
@@ -344,15 +352,17 @@ function boardItem(ctx: Ctx, m: Model, item: Model["tracked"][number], rerender:
     ctx.store.update((s) => delete s.opportunities[record.id], { recompute: false });
     rerender();
   };
+  const listed = [...m.plays, ...m.signals, ...m.dormant].some((x) => x.id === record.id);
   const reopen = (): void => {
-    if (!contact) return;
-    view.open = record.id;
+    if (listed) view.open = record.id;
     const section = record.kind === "signal" ? "opp-signals" : record.kind === "reconnect" ? "opp-dormant" : "opp-plays";
     if (section === "opp-plays") {
       const index = m.plays.findIndex((p) => p.id === record.id);
       if (index >= 0) Object.assign(view, { filter: "", shown: Math.max(view.shown, index + 1) });
     }
+    if (!listed) view.open = view.open === record.id ? "" : record.id;
     rerender();
+    if (!listed) return;
     requestAnimationFrame(() => document.getElementById(`play-${record.id}`)?.scrollIntoView({ block: "center" }) ?? document.getElementById(section)?.scrollIntoView());
   };
   return h("li", { class: "stage-item" },
@@ -365,6 +375,7 @@ function boardItem(ctx: Ctx, m: Model, item: Model["tracked"][number], rerender:
       select(OPP_STAGES.map((s): [string, string] => [s, OPP_STAGE_LABEL[s]]), stage, (v) => { setStage(ctx, record, v as OppStage); rerender(); }, { "aria-label": `مرحلة ${record.title}` }),
       contact ? h("button", { type: "button", class: "link", onclick: reopen }, "الرسالة") : null,
     ),
+    contact && !listed && view.open === record.id ? composer(ctx, m, { id: record.id, kind: record.kind, person: contact, target: target ?? null, company: record.company, title: record.title }, rerender) : null,
   );
 }
 
@@ -477,7 +488,7 @@ function planCard(ctx: Ctx, m: Model): HTMLElement {
       h("button", { type: "button", class: result ? "secondary" : "", onclick: () => void run() }, icon("spark"), result ? "جهّز خطة جديدة" : "جهّز خطة الأسبوع")),
     h("p", { class: "muted small" }, "بياخد الفرص والخطط والفجوات اللي فوق، وبرتبلك 5 خطوات بأسماء حقيقية، وبيقترح شركات من برا شبكتك. بيتبعت لـ OpenAI: ملفك وأهدافك، وأسماء ومسميات الأشخاص اللي بالخطط (بدون رسائلهم)، وأرقام شبكتك."),
     result ? h("div", { class: "ai-suggestions" },
-      h("p", { class: "muted small" }, `آخر خطة: ${result.generatedAt.slice(0, 16).replace("T", " ")}، ${result.model}`),
+      h("p", { class: "muted small" }, `آخر خطة: ${localStamp(result.generatedAt)}، ${result.model}`),
       result.actions.length > 0 ? h("ol", { class: "plan-steps" }, result.actions.map((a) => h("li", { dir: "auto" }, a))) : null,
       result.companies.length > 0 ? h("div", {}, h("h3", {}, "شركات برا شبكتك"), h("ul", { class: "suggest-list" }, result.companies.map((s) => h("li", {},
         h("strong", { dir: "auto" }, s.name), " ", h("span", { class: "muted" }, s.why),

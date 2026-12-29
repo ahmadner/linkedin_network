@@ -1,12 +1,14 @@
 import { conversationIndex } from "../../core/conversations";
 import { activeOverride, conversations, CONVERSATION_STATUS_LABEL, CONVERSATION_STATUSES, MESSAGE_STATUS_LABEL, statusOf, type Conversation, type ConversationStatus, type InboxItem } from "../../core/inbox";
+import { searchKey } from "../../core/search";
 import { personKey } from "../../core/text";
-import type { Contact, Party } from "../../core/types";
+import type { Contact, Dataset, Party } from "../../core/types";
 import { INBOX_COLUMNS } from "../../io/excel";
 import { analysisResult, runAnalysis, textDir, type AnalysisTarget } from "../analysis";
 import { avatar, emptyState, exportLinks, type Ctx } from "../context";
 import { fmtNumber, h, replace } from "../dom";
 import { icon } from "../icons";
+import { localDay, localStamp, localTime } from "../localTime";
 import { autoSyncStatus } from "../autoSync";
 import { detectSync, linkedinSync, redetectSync, runSync, stopSync, syncJobLine, syncRunning } from "../linkedinSync";
 import { openContact } from "./contacts";
@@ -18,17 +20,13 @@ type Filter = "" | ConversationStatus;
 
 const FILTERS: Array<[Filter, string]> = [["", "الكل"], ...CONVERSATION_STATUSES.map((s): [Filter, string] => [s, CONVERSATION_STATUS_LABEL[s]])];
 
-const view = { q: "", filter: "" as Filter, selected: "", shown: LIST_STEP, older: 0, scrolled: "" };
+const view = { q: "", filter: "" as Filter, selected: "", shown: LIST_STEP, older: 0, scrolled: "", listTop: 0, chatTop: null as number | null };
 
-type Finder = (p: Party) => Contact | undefined;
-
-function stamp(iso: string): string {
-  return iso.slice(0, 16).replace("T", " ");
-}
+type Finder = (conv: Conversation) => Contact | null;
 
 function shortDate(iso: string): string {
-  const today = new Date().toISOString().slice(0, 10);
-  return iso.slice(0, 10) === today ? iso.slice(11, 16) : iso.slice(0, 10);
+  const day = localDay(iso);
+  return day === localDay(new Date().toISOString()) ? localTime(iso) : day;
 }
 
 function syncCard(ctx: Ctx, rerender: () => void): HTMLElement {
@@ -36,7 +34,7 @@ function syncCard(ctx: Ctx, rerender: () => void): HTMLElement {
   const state = linkedinSync.state;
   const running = syncRunning();
   const start = (): Promise<void> => runSync(ctx, rerender, { messages: true, photos: false, maxConversations: 3000 });
-  const last = sync.lastSyncAt ? `آخر مزامنة: ${stamp(sync.lastSyncAt)}` : "ما في مزامنة لسا. أول مزامنة بتسحب كل الرسائل، فالأفضل ترفع الـ Export أول.";
+  const last = sync.lastSyncAt ? `آخر مزامنة: ${localStamp(sync.lastSyncAt)}` : "ما في مزامنة لسا. أول مزامنة بتسحب كل الرسائل، فالأفضل ترفع الـ Export أول.";
   return h("section", { class: "card inbox-sync" },
     h("div", { class: "status-ext" },
       h("span", { class: `status-dot ${state}` }),
@@ -60,7 +58,7 @@ function syncCard(ctx: Ctx, rerender: () => void): HTMLElement {
   );
 }
 
-function contactFinder(contacts: Contact[]): Finder {
+export function contactFinder(contacts: Contact[], dataset: Dataset): Finder {
   const bySlug = new Map<string, Contact>();
   const byName = new Map<string, Contact>();
   for (const c of contacts) {
@@ -68,7 +66,28 @@ function contactFinder(contacts: Contact[]): Finder {
     const key = personKey(c.fullName);
     if (key && !byName.has(key)) byName.set(key, c);
   }
-  return (p) => (p.slug ? bySlug.get(p.slug) : undefined) ?? byName.get(personKey(p.name));
+  return (conv) => {
+    const p = conv.people[0];
+    if (!p || conv.people.length !== 1) return null;
+    const direct = p.slug ? bySlug.get(p.slug) : undefined;
+    if (direct) return direct;
+    const named = byName.get(personKey(p.name));
+    if (!named) return null;
+    const history = new Set(conversationIndex(dataset).of(named));
+    return conv.items.some((i) => history.has(i.message)) ? named : null;
+  };
+}
+
+const searchKeys = new WeakMap<Conversation, string>();
+
+export function conversationMatches(conv: Conversation, query: string): boolean {
+  const raw = query.trim().toLowerCase();
+  if (!raw || conv.search.includes(raw)) return true;
+  const needle = searchKey(query);
+  if (!needle) return false;
+  let key = searchKeys.get(conv);
+  if (key === undefined) searchKeys.set(conv, key = searchKey(conv.search));
+  return key.includes(needle);
 }
 
 function nameOf(p: Party): string {
@@ -143,7 +162,7 @@ function conversationRow(ctx: Ctx, conv: Conversation, rerender: () => void): HT
 }
 
 function analysisTarget(ctx: Ctx, conv: Conversation, find: Finder): AnalysisTarget {
-  const contact = conv.people.length === 1 ? find(conv.people[0]!) ?? null : null;
+  const contact = find(conv);
   if (contact) return { key: contact.id, partner: contact, contact, history: conversationIndex(ctx.store.state.dataset).of(contact) };
   const names = conv.people.map(nameOf);
   return {
@@ -155,7 +174,7 @@ function analysisTarget(ctx: Ctx, conv: Conversation, find: Finder): AnalysisTar
 }
 
 function bubbleMeta(item: InboxItem): string {
-  const time = item.message.at.slice(11, 16);
+  const time = localTime(item.message.at);
   if (item.status === "answered") return `${time} · ${MESSAGE_STATUS_LABEL.answered} ✓✓`;
   if (item.status === "awaiting_them") return `${time} · ${MESSAGE_STATUS_LABEL.awaiting_them} ✓`;
   if (item.status === "awaiting_me") return `${time} · ${MESSAGE_STATUS_LABEL.awaiting_me}`;
@@ -169,7 +188,7 @@ function chatThread(conv: Conversation, rerender: () => void): HTMLElement {
   let day = "";
   for (const item of conv.items.slice(-shown)) {
     const m = item.message;
-    const date = m.at.slice(0, 10);
+    const date = localDay(m.at);
     if (date !== day) {
       day = date;
       rows.push(h("li", { class: "chat-day" }, h("span", { dir: "ltr" }, date)));
@@ -219,7 +238,7 @@ export function renderMessages(ctx: Ctx, rerender: () => void): HTMLElement {
   if (!ctx.store.hasData) return h("div", { class: "view" }, sync, emptyState("ما في بيانات لسا", "ارفع ملف الـ Export من LinkedIn أو اعمل مزامنة من الإضافة، وبعدها بتطلع كل محادثاتك هون.", ["روح لصفحة البيانات", () => ctx.go("data")]));
 
   const all = conversations(ctx.store.state.dataset.messages);
-  const find = contactFinder(ctx.store.analysis.contacts);
+  const find = contactFinder(ctx.store.analysis.contacts, ctx.store.state.dataset);
   const overrides = ctx.store.state.inbox;
   const statuses = new Map(all.map((c) => [c.key, statusOf(c, overrides)]));
   const counts: Record<Filter, number> = { "": all.length, awaiting_me: 0, awaiting_them: 0, done: 0 };
@@ -228,12 +247,12 @@ export function renderMessages(ctx: Ctx, rerender: () => void): HTMLElement {
   if (!selected) view.selected = "";
 
   const listHost = h("ul", { class: "conv-list" });
+  listHost.addEventListener("scroll", () => (view.listTop = listHost.scrollTop));
   const summary = h("p", { class: "muted small", "aria-live": "polite" });
   let filtered: Conversation[] = [];
 
   const draw = (): void => {
-    const needle = view.q.trim().toLowerCase();
-    filtered = all.filter((c) => (!view.filter || statuses.get(c.key) === view.filter) && (!needle || c.search.includes(needle)));
+    filtered = all.filter((c) => (!view.filter || statuses.get(c.key) === view.filter) && conversationMatches(c, view.q));
     summary.textContent = filtered.length === all.length ? `${fmtNumber(all.length)} محادثة` : `${fmtNumber(filtered.length)} من ${fmtNumber(all.length)} محادثة`;
     if (filtered.length === 0) {
       replace(listHost, h("li", { class: "empty-line" }, h("p", {}, all.length === 0 ? "ما في رسائل لسا. اعمل مزامنة أو ارفع ملف الـ Export." : "ما في محادثات بهالبحث أو الحالة.")));
@@ -250,6 +269,7 @@ export function renderMessages(ctx: Ctx, rerender: () => void): HTMLElement {
     view.q = search.value;
     view.shown = LIST_STEP;
     draw();
+    listHost.scrollTop = 0;
   });
 
   draw();
@@ -257,19 +277,26 @@ export function renderMessages(ctx: Ctx, rerender: () => void): HTMLElement {
   else if (view.scrolled !== selected.key) {
     const toTop = view.scrolled === "top";
     view.scrolled = selected.key;
+    view.chatTop = toTop ? 0 : null;
     requestAnimationFrame(() => {
-      const body = document.querySelector<HTMLElement>(".chat-body");
-      if (body) body.scrollTop = toTop ? 0 : body.scrollHeight;
       if (!toTop && matchMedia("(max-width: 900px)").matches) document.querySelector(".chat-panel")?.scrollIntoView({ block: "start" });
     });
   }
+
+  queueMicrotask(() => {
+    listHost.scrollTop = view.listTop;
+    const body = document.querySelector<HTMLElement>(".chat-body");
+    if (!body) return;
+    body.scrollTop = view.chatTop ?? body.scrollHeight;
+    body.addEventListener("scroll", () => (view.chatTop = body.scrollTop + body.clientHeight >= body.scrollHeight - 4 ? null : body.scrollTop));
+  });
 
   return h("div", { class: "view" },
     sync,
     h("div", { class: selected ? "inbox-layout open" : "inbox-layout" },
       h("section", { class: "card conv-pane" },
         h("div", { class: "presets", role: "group", "aria-label": "حالة المحادثة" }, FILTERS.map(([id, label]) =>
-          h("button", { type: "button", "aria-pressed": String(view.filter === id), class: id === "awaiting_me" && counts[id] > 0 ? "hot" : "", onclick: () => { view.filter = id; view.shown = LIST_STEP; rerender(); } },
+          h("button", { type: "button", "aria-pressed": String(view.filter === id), class: id === "awaiting_me" && counts[id] > 0 ? "hot" : "", onclick: () => { view.filter = id; view.shown = LIST_STEP; view.listTop = 0; rerender(); } },
             label, h("span", { class: "preset-count" }, fmtNumber(counts[id]))))),
         h("span", { class: "search-box" }, icon("search"), search),
         h("div", { class: "row tight wrap conv-tools" }, summary, exportLinks(ctx, "messages", INBOX_COLUMNS, () => filtered.flatMap((c) => c.items))),
@@ -281,6 +308,6 @@ export function renderMessages(ctx: Ctx, rerender: () => void): HTMLElement {
 }
 
 export function openConversation(ctx: Ctx, key: string): void {
-  Object.assign(view, { selected: key, filter: "", q: "", older: 0, shown: LIST_STEP, scrolled: "" });
+  Object.assign(view, { selected: key, filter: "", q: "", older: 0, shown: LIST_STEP, scrolled: "", listTop: 0 });
   ctx.go("messages");
 }
