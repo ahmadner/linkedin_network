@@ -116,6 +116,17 @@ describe("contacts that were already messaged are never a first contact", () => 
   });
 });
 
+describe("synced people whose profile link is a LinkedIn member id", () => {
+  it("are kept and matched to their messages by name", () => {
+    const payload = sanitizeSyncPayload({
+      owner: ME,
+      connections: [{ firstName: "Fadi", lastName: "Test", slug: "ACoAAB2222222222222222", headline: "Engineer at Acme", connectedAt: "2026-11-01", photo: "" }],
+      messages: [{ id: "m1", conversationId: "c1", at: "2026-11-20T09:00:00.000Z", from: ME, to: [{ name: "Fadi Test", slug: "ACoAAB2222222222222222" }], content: "hello" }],
+    });
+    expect(contacts(mergeSync(emptyDataset(), payload)).map((c) => [c.fullName, c.mode])).toEqual([["Fadi Test", "nudge"]]);
+  });
+});
+
 describe("contacts without messages stay a first contact", () => {
   it("does not hand messages of one contact to another with the same name", async () => {
     const dataset = await load({

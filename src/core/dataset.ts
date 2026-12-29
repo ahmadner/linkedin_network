@@ -1,5 +1,5 @@
 import { asRecord, asString } from "./profile";
-import { canonicalSlug, personKey, splitHeadline } from "./text";
+import { canonicalSlug, connectionSlug, personKey, splitHeadline } from "./text";
 import type { Dataset, ExportImport, Party, RawConnection, StoredMessage } from "./types";
 
 export interface SyncConnection {
@@ -241,7 +241,7 @@ export function sanitizeSyncPayload(input: unknown): SyncPayload {
       .map((c) => ({
         firstName: asString(c.firstName, 200).trim(),
         lastName: asString(c.lastName, 200).trim(),
-        slug: canonicalSlug(asString(c.slug, 600)),
+        slug: connectionSlug(asString(c.slug, 600)),
         headline: asString(c.headline, 500).trim(),
         connectedAt: ISO_DAY.test(asString(c.connectedAt)) ? asString(c.connectedAt, 10) : "",
         photo: sanitizePhoto(asString(c.photo, 1000)),
