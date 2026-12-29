@@ -1,7 +1,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse, stringify } from "yaml";
-import { emptyDataset, mergeSync, type SyncConnection } from "../src/core/dataset";
+import { emptyDataset, mergeExport, mergeSync, type SyncConnection } from "../src/core/dataset";
 import { analyze } from "../src/core/pipeline";
 import type { StatePart } from "../src/io/db";
 import { decodeBytes, tableFrom, toCsv } from "../src/io/csv";
@@ -72,6 +72,40 @@ describe("saved state file", () => {
     const revived = reviveState(structuredClone(state))!;
     expect(revived).toEqual(state);
     expect(contactsOf(revived)[0]!.tracking.notes).toBe("مهم");
+  });
+});
+
+describe("damaged files", () => {
+  it("explains which part of a save file is damaged", () => {
+    const files = unzipSync(exportStateZip(emptyState()));
+    const broken = zipSync({ ...files, "messages.yaml": strToU8("- id: [unclosed") });
+    expect(() => importStateZip(broken)).toThrow(/damaged \(messages\.yaml/);
+  });
+});
+
+describe("merging", () => {
+  const connectionsOnly = () => importExport(sampleFiles().filter((f) => f.name === "Connections.csv"), "people");
+
+  it("keeps earlier messages and invitations listed after a connections-only upload", async () => {
+    const full = mergeExport(emptyDataset(), await importExport(sampleFiles(), "all"));
+    const merged = mergeExport(full, await connectionsOnly());
+    expect(merged.messages).toEqual(full.messages);
+    expect(merged.invitations).toEqual(full.invitations);
+    expect(merged.importMeta.filesFound).toEqual(expect.arrayContaining(["messages.csv", "Invitations.csv"]));
+    expect(merged.importMeta.filesMissing).not.toContain("messages.csv");
+    expect(merged.importMeta.warnings).toEqual([]);
+  });
+
+  it("still reports missing files when nothing was kept", async () => {
+    const merged = mergeExport(emptyDataset(), await connectionsOnly());
+    expect(merged.importMeta.filesMissing).toContain("messages.csv");
+    expect(merged.importMeta.warnings).toHaveLength(1);
+  });
+
+  it("keeps a known connection date when a sync has none", () => {
+    const state = synced([person("bob", "Bob")]);
+    const next = mergeSync(state.dataset, { collectedAt: "2026-02-03T00:00:00Z", owner: { name: "Me", slug: "me" }, connections: [{ ...person("bob", "Bob"), connectedAt: "" }], messages: [], notes: [] });
+    expect(next.connections[0]!.connectedOn).toBe("2026-01-02");
   });
 });
 
@@ -178,8 +212,9 @@ describe("store", () => {
     store.update((s) => (s.profile.me.full_name = "Ahmad"));
     await settle();
     expect(shown).toHaveLength(1);
+    expect(await store.flush()).toBe(false);
     db.failSave = false;
-    await store.flush();
+    expect(await store.flush()).toBe(true);
     expect(store.saveError).toBe("");
     expect(db.parts.profile).toBeDefined();
   });
@@ -202,6 +237,20 @@ describe("store", () => {
     }
     const reopened = await Store.open();
     expect(reopened.state).toEqual(a.state);
+  });
+
+  it("fills an empty tab when another tab saves the first data", async () => {
+    const a = await Store.open();
+    const b = await Store.open();
+    a.replace(synced([person("bob", "Bob")]));
+    await settle();
+    expect(b.state.dataset.connections).toHaveLength(1);
+    b.update((s) => (s.profile.me.full_name = "Ahmad"));
+    await settle();
+    expect(db.writes.at(-1)).toEqual(["profile"]);
+    const reopened = await Store.open();
+    expect(reopened.loadError).toBe("");
+    expect(reopened.state.dataset.connections).toHaveLength(1);
   });
 
   it("recomputes the analysis when the day changes", async () => {

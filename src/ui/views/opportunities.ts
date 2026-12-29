@@ -3,16 +3,16 @@ import { conversationIndex } from "../../core/conversations";
 import { daysBetween, localStamp, todayIso } from "../../core/dates";
 import { profileLink, threadUrl } from "../../core/links";
 import {
-  companyPlays, dormantContacts, GAP_KIND_LABEL, GAP_LEVEL_LABEL, linkedinCompanySearch, linkedinPeopleSearch, networkGaps, opportunitySignals, PLAY_LABEL,
+  companyPlays, dormantContacts, GAP_KIND_LABEL, GAP_LEVEL_LABEL, isTwoWay, linkedinCompanySearch, linkedinPeopleSearch, networkGaps, opportunitySignals, PLAY_LABEL,
   type CompanyPlay, type CompanyPlayKind, type Dormant, type Gap, type PlayKind, type Signal,
 } from "../../core/opportunities";
 import { PlayWriter, type PlayBrief } from "../../core/plays";
-import { effectiveStage, newOpportunity, OPP_STAGE_LABEL, OPP_STAGES, STAGE_TRACKING, type OppStage, type TrackedOpportunity } from "../../core/tracker";
-import { STATUSES } from "../../core/tracking";
+import { effectiveStage, newOpportunity, OPP_STAGE_LABEL, OPP_STAGES, stageRank, trackingStatusFor, type OppStage, type TrackedOpportunity } from "../../core/tracker";
 import type { Contact, Lang, StoredMessage } from "../../core/types";
 import { newTracking } from "../../core/pipeline";
 import type { Column } from "../../io/excel";
 import { textDir } from "../analysis";
+import { confirmDialog } from "../confirm";
 import { ago, avatar, badge, exportLinks, noData, runAi, type Ctx } from "../context";
 import { copyText, fmtNumber, h, select } from "../dom";
 import { icon, type IconName } from "../icons";
@@ -102,13 +102,14 @@ function buildModel(ctx: Ctx): Model {
     const contact = byId.get(record.contactId) ?? null;
     return { record, contact, stage: effectiveStage(record, contact, contact ? history(contact) : []) };
   }).sort((a, b) => b.record.updatedAt.localeCompare(a.record.updatedAt));
+  const isOpen = (move: { id: string }): boolean => state.opportunities[move.id]?.stage !== "closed";
   return {
     contacts,
     byId,
     history,
-    signals: opportunitySignals({ contacts, messages: state.dataset.messages, analyses: state.ai.analyses, inbox: state.inbox, today }),
-    plays: companyPlays(contacts, companies, state.profile),
-    dormant: dormantContacts(contacts, history),
+    signals: opportunitySignals({ opportunities: state.opportunities, contacts, messages: state.dataset.messages, analyses: state.ai.analyses, inbox: state.inbox, today }),
+    plays: companyPlays(contacts, companies, state.profile).filter(isOpen),
+    dormant: dormantContacts(contacts, history).filter(isOpen),
     gaps: networkGaps(contacts, state.profile, today),
     tracked,
   };
@@ -130,18 +131,12 @@ function brief(kind: PlayKind, id: string, person: Contact, target: Contact | nu
   return { ...base, id, title: titleOf(base) };
 }
 
-function stageRank(stage: OppStage): number {
-  return OPP_STAGES.indexOf(stage);
-}
-
 function syncTracking(ctx: Ctx, contactId: string, stage: OppStage): void {
-  const status = STAGE_TRACKING[stage];
-  if (!status) return;
-  ctx.store.update((s) => {
-    const current = { ...newTracking(), ...s.tracking[contactId] };
-    if (STATUSES.indexOf(current.status as (typeof STATUSES)[number]) >= STATUSES.indexOf(status as (typeof STATUSES)[number]) && current.status !== "Closed - no fit") return;
-    s.tracking[contactId] = { ...current, status, dateSent: current.dateSent || todayIso() };
-  });
+  const current = { ...newTracking(), ...ctx.store.state.tracking[contactId] };
+  const status = trackingStatusFor(stage, current.status);
+  if (status === current.status) return;
+  const dateSent = stage === "idea" ? current.dateSent : stage === "contacted" ? todayIso() : current.dateSent || todayIso();
+  ctx.store.update((s) => (s.tracking[contactId] = { ...current, status, dateSent }));
 }
 
 function track(ctx: Ctx, b: Brief, patch: Partial<TrackedOpportunity> = {}): void {
@@ -154,17 +149,11 @@ function track(ctx: Ctx, b: Brief, patch: Partial<TrackedOpportunity> = {}): voi
   }, { recompute: false });
 }
 
-function undoMeeting(ctx: Ctx, contactId: string, stage: OppStage): void {
-  const current = ctx.store.state.tracking[contactId];
-  if (!current || stage === "closed" || stage === "meeting" || current.status !== STAGE_TRACKING.meeting) return;
-  ctx.store.update((s) => (s.tracking[contactId] = { ...current, status: STAGE_TRACKING[stage] ?? "Not started" }), { emit: false });
-}
-
 function setStage(ctx: Ctx, record: TrackedOpportunity, stage: OppStage): void {
-  undoMeeting(ctx, record.contactId, stage);
   ctx.store.update((s) => {
     const current = s.opportunities[record.id];
-    if (current) s.opportunities[record.id] = { ...current, stage, updatedAt: new Date().toISOString() };
+    const now = new Date().toISOString();
+    if (current) s.opportunities[record.id] = { ...current, stage, stageAt: now, updatedAt: now };
   }, { recompute: false });
   syncTracking(ctx, record.contactId, stage);
 }
@@ -209,7 +198,8 @@ function composer(ctx: Ctx, m: Model, b: Brief, rerender: () => void): HTMLEleme
   const sent = (): void => {
     keep();
     const record = ctx.store.state.opportunities[b.id];
-    if (record && stageRank(record.stage) < stageRank("contacted")) setStage(ctx, record, "contacted");
+    const stage = m.tracked.find((t) => t.record.id === b.id)?.stage ?? record?.stage;
+    if (record && stage && stageRank(stage) < stageRank("contacted")) setStage(ctx, record, "contacted");
     view.open = "";
     ctx.toast("انحفظت بمتابعة الفرص. لما يرد، المرحلة بتتحدّث لحالها بعد المزامنة.");
     rerender();
@@ -259,12 +249,22 @@ function personChip(ctx: Ctx, c: Contact, note: string, warm: boolean): HTMLElem
       h("small", { class: "route-note" }, note)));
 }
 
+function relation(c: Contact): string {
+  if (isTwoWay(c)) return "بتحكوا";
+  if (c.history.received > 0) return "كتبلك وما رديت";
+  return c.history.sentByMe > 0 ? "بعتتله وما رد" : "أول تواصل";
+}
+
+function position(c: Contact): string {
+  return c.isRecruiter ? "Recruiter" : c.isDecisionMaker ? "صاحب قرار" : "بيشتغل بالشركة";
+}
+
 function route(ctx: Ctx, p: CompanyPlay): HTMLElement {
   const me = h("span", { class: "route-stop me" }, h("span", { class: "avatar small", "aria-hidden": "true" }, icon("user")), h("span", { class: "route-text" }, h("strong", {}, "أنت")));
   const link = (warm: boolean, label: string): HTMLElement => h("span", { class: `route-link ${warm ? "warm" : "cold"}` }, h("span", { class: "route-label" }, label));
-  const personWarm = p.person.history.sentByMe > 0 && p.person.history.received > 0;
-  const steps: HTMLElement[] = [me, link(personWarm, personWarm ? "بتحكوا" : "أول تواصل"), personChip(ctx, p.person, personWarm ? `آخر حكي ${ago(p.person.daysSinceContact)}` : p.person.isRecruiter ? "Recruiter" : "صاحب قرار", personWarm)];
-  if (p.target) steps.push(link(false, "يعرّفك"), personChip(ctx, p.target, p.target.isRecruiter ? "Recruiter" : "صاحب قرار", false));
+  const personWarm = isTwoWay(p.person);
+  const steps: HTMLElement[] = [me, link(personWarm, relation(p.person)), personChip(ctx, p.person, personWarm ? `آخر حكي ${ago(p.person.daysSinceContact)}` : position(p.person), personWarm)];
+  if (p.target) steps.push(link(false, "يعرّفك"), personChip(ctx, p.target, position(p.target), false));
   return h("div", { class: "route", role: "group", "aria-label": `طريقك لـ ${p.company.name}` }, steps);
 }
 
@@ -272,8 +272,9 @@ function playSentence(p: CompanyPlay): string {
   const target = p.target;
   switch (p.kind) {
     case "intro": return `اطلب من ${p.person.fullName} يعرّفك على ${target?.fullName ?? ""}${target ? ` (${roleOf(target)})` : ""}.`;
-    case "direct": return p.person.history.received > 0
-      ? `${p.person.fullName} (${p.person.isRecruiter ? "Recruiter" : "صاحب قرار"}) بتحكوا مع بعض. اسأل مباشرة عن فرص ${p.company.name}.`
+    case "direct": return isTwoWay(p.person)
+      ? `${p.person.fullName} (${position(p.person)}) بتحكوا مع بعض. اسأل مباشرة عن فرص ${p.company.name}.`
+      : p.person.history.received > 0 ? `${p.person.fullName} (${position(p.person)}) كتبلك وما رديت. ردّ على رسالته واسأل عن فرص ${p.company.name}.`
       : `راسل ${p.person.fullName} مباشرة واسأل عن فرص ${p.company.name}.`;
     case "expand": return `اسأل ${p.person.fullName} مين المسؤول عن التوظيف بالفريق التقني.`;
   }
@@ -347,7 +348,9 @@ function boardItem(ctx: Ctx, m: Model, item: Model["tracked"][number], rerender:
   const { record, contact, stage } = item;
   const target = record.targetId ? m.byId.get(record.targetId) : undefined;
   const days = daysBetween(record.updatedAt.slice(0, 10), todayIso());
-  const remove = (): void => {
+  const remove = async (): Promise<void> => {
+    const hasDraft = Boolean(record.draftAr || record.draftEn);
+    if (hasDraft && !(await confirmDialog({ title: "بدك تشيلها من المتابعة؟", message: "الرسالة المحفوظة معها بتنحذف كمان.", confirm: "شيلها", danger: true }))) return;
     ctx.store.update((s) => delete s.opportunities[record.id], { recompute: false });
     rerender();
   };
@@ -366,7 +369,7 @@ function boardItem(ctx: Ctx, m: Model, item: Model["tracked"][number], rerender:
   };
   return h("li", { class: "stage-item" },
     h("div", { class: "stage-top" }, badge(PLAY_LABEL[record.kind], PLAY_TONE[record.kind]), h("span", { class: "muted small" }, days <= 0 ? "اليوم" : ago(days)),
-      h("button", { type: "button", class: "icon-btn", title: "شيلها من المتابعة", "aria-label": `شيل ${record.title} من المتابعة`, onclick: remove }, icon("trash"))),
+      h("button", { type: "button", class: "icon-btn", title: "شيلها من المتابعة", "aria-label": `شيل ${record.title} من المتابعة`, onclick: () => void remove() }, icon("trash"))),
     h("strong", { class: "stage-title", dir: "auto" }, record.title),
     h("span", { class: "muted small", dir: "auto" }, [record.company, target ? `الهدف: ${target.fullName}` : ""].filter(Boolean).join("، ")),
     contact ? null : h("span", { class: "error-text small" }, "الشخص مش موجود ببياناتك هلأ"),
@@ -374,7 +377,7 @@ function boardItem(ctx: Ctx, m: Model, item: Model["tracked"][number], rerender:
       select(OPP_STAGES.map((s): [string, string] => [s, OPP_STAGE_LABEL[s]]), stage, (v) => { setStage(ctx, record, v as OppStage); rerender(); }, { "aria-label": `مرحلة ${record.title}` }),
       contact ? h("button", { type: "button", class: "link", onclick: reopen }, "الرسالة") : null,
     ),
-    contact && !listed && view.open === record.id ? composer(ctx, m, { id: record.id, kind: record.kind, person: contact, target: target ?? null, company: record.company, title: record.title }, rerender) : null,
+    contact && !listed && view.open === record.id ? composer(ctx, m, { id: record.id, kind: record.kind === "intro" && !target ? "expand" : record.kind, person: contact, target: target ?? null, company: record.company, title: record.title }, rerender) : null,
   );
 }
 

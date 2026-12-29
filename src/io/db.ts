@@ -81,6 +81,10 @@ export function saveStoredParts(parts: Partial<AppState>): Promise<void> {
   });
 }
 
+export function requestPersistentStorage(): void {
+  void navigator.storage?.persist?.().catch(() => false);
+}
+
 export function clearStoredState(): Promise<void> {
   return Promise.all([run(STATE, "readwrite", (store) => void store.clear()), clearImages()]).then(() => undefined);
 }
