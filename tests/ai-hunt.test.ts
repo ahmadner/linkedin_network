@@ -149,8 +149,8 @@ describe("drafts written by AI", () => {
       return model === "gpt-image-2.5-flare" ? reply(403, { error: { message: "must be verified to use the model" } }) : reply(200, { data: [{ b64_json: "eA==" }] });
     }));
     const result = await designImage(fakeCtx(store).ctx, cfg(), draft.id, { prompt: "a server" });
-    expect(result).toMatchObject({ wanted: "gpt-image-2.5-flare", model: "gpt-image-2" });
-    expect(store.state.content.settings.imageModel).toBe("gpt-image-2");
+    expect(result).toMatchObject({ wanted: "gpt-image-2.5-flare", model: "gpt-image-2.6-flare" });
+    expect(store.state.content.settings.imageModel).toBe("gpt-image-2.6-flare");
   });
 
   it("writes every part of a series when the images fail", async () => {
@@ -226,9 +226,9 @@ describe("AI page", () => {
     store.subscribe(() => (renders += 1));
     const view = renderAi(fakeCtx(store).ctx) as unknown as FakeNode;
     const model = view.all.find((n) => n.tag === "select")!;
-    model.value = "gpt-4o";
+    model.value = "gpt-6.1-terra";
     model.dispatchEvent(new Event("change"));
-    expect(store.state.ai.model).toBe("gpt-4o");
+    expect(store.state.ai.model).toBe("gpt-6.1-terra");
     expect(renders).toBe(0);
   });
 

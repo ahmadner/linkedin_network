@@ -1,6 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { parse, stringify } from "yaml";
-import { DEFAULT_MODEL } from "../ai/openai";
+import { chatModelId, DEFAULT_MODEL } from "../ai/openai";
 import { emptyDataset, MAX_COMPANIES, repairMessages, sanitizePhotos } from "../core/dataset";
 import { todayIso } from "../core/dates";
 import { emptyContent, sanitizeContent, type ContentState } from "../core/content";
@@ -408,7 +408,7 @@ function sanitizeState(sections: Sections): AppState {
 
   const ai = asRecord(sections.ai);
   state.ai = {
-    model: asString(ai.model, 100) || DEFAULT_MODEL,
+    model: chatModelId(ai.model),
     messages: recordOf(ai.messages, aiMessage),
     classifications: recordOf(ai.classifications, aiClassification),
     templates: recordOf(ai.templates, aiTemplate),
