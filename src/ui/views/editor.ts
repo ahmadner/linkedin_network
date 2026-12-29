@@ -1,10 +1,10 @@
 import {
-  carouselOutline, defaultLength, IMAGE_ASPECT_LABEL, IMAGE_MODEL_LABEL, IMAGE_QUALITY_LABEL, IMAGE_STYLES, imageCostHint, LENGTH_LABEL, replaceHook, reviewPost, rewritePost, suggestHooks, TONE_LABEL,
+  carouselOutline, defaultLength, IMAGE_ASPECT_LABEL, IMAGE_MODEL_LABEL, IMAGE_QUALITY_LABEL, IMAGE_STYLES, imageCostHint, LENGTH_LABEL, replaceHook, reviewPost, rewritePost, suggestHooks, TONE_LABEL, translatePost,
   type Length, type PostReview, type RewriteAction, type Tone,
 } from "../../ai/content";
 import {
   copyDraft, dateChange, DRAFT_STATUSES, FORMAT_LABEL, foldPreview, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, LANG_LABEL, MAX_IMAGE_COUNT, normalizeHashtag, POST_FORMATS, MAX_VERSIONS, POST_LIMIT, postChecks, publishText, readingSeconds, restoreDraftVersion, setDraftStatus, shareUrl, STATUS_LABEL, withVersion,
-  type ContentLang, type ContentSettings, type Draft, type DraftVersion, type ImageAspect, type ImageQuality, type Slide,
+  type ContentLang, type ContentSettings, type Draft, type DraftStatus, type DraftVersion, type ImageAspect, type ImageQuality, type Slide,
 } from "../../core/content";
 import { localDay, localStamp } from "../../core/dates";
 import { imageBlob, imageExtension, imageUrl, removeImage } from "../../io/images";
@@ -13,7 +13,7 @@ import { isPressed } from "../afterPress";
 import { barFill } from "../charts";
 import { badge, runAi, type Ctx } from "../context";
 import { confirmDialog } from "../confirm";
-import { addDraft, designImage, findDraft, nextDates, saveImages, scheduleDraft, seriesLabel, updateDraft, writeDraft } from "../drafts";
+import { addDraft, designImage, findDraft, hasPoll, hasSlides, nextDates, saveImages, scheduleDraft, seriesLabel, updateDraft, writeDraft } from "../drafts";
 import { copyText, download, field, fmtNumber, h, pickFiles, replace, select, textArea, textInput } from "../dom";
 import { icon } from "../icons";
 import { slidesPdf, slidesZip } from "../slides";
@@ -196,21 +196,21 @@ async function applyAi(ctx: Ctx, d: Draft, label: string, source: string, run: (
   ctx.store.emit();
 }
 
-function rewrite(ctx: Ctx, stale: Draft, action: RewriteAction, label: string): void {
+function rewrite(ctx: Ctx, stale: Draft, action: RewriteAction, label: string, fixes: string[] = []): void {
   const d = findDraft(ctx, stale.id) ?? stale;
   if (!d.text.trim()) return ctx.toast("اكتب نص أول، أو استعمل \"اكتب بالذكاء الاصطناعي\".", "error");
   const s = ctx.store.state;
-  void applyAi(ctx, d, label, `ai-${action}`, (cfg) => rewritePost(action, d.text, d.lang, s.profile, s.content.settings, s.content.strategy, cfg, ui.tone));
+  void applyAi(ctx, d, label, `ai-${action}`, (cfg) => rewritePost(action, d.text, d.lang, s.profile, s.content.settings, s.content.strategy, cfg, ui.tone, fixes));
 }
 
 async function translateCopy(ctx: Ctx, stale: Draft, open: (id: string) => void): Promise<void> {
   const d = findDraft(ctx, stale.id) ?? stale;
   if (!d.text.trim()) return ctx.toast("ما في نص أترجمه.", "error");
   const s = ctx.store.state;
-  const result = await runAi(ctx, "ترجمة المنشور…", (cfg) => rewritePost("translate", d.text, d.lang, s.profile, s.content.settings, s.content.strategy, cfg));
-  if (!result) return;
   const lang: ContentLang = d.lang === "ar" ? "en" : "ar";
-  const copy = addDraft(ctx, copyDraft(d, { lang, text: result.text, title: `${d.title || "منشور"} (${LANG_LABEL[lang]})`, hashtags: result.hashtags.length ? result.hashtags : d.hashtags }));
+  const result = await runAi(ctx, "ترجمة المنشور…", (cfg) => translatePost(d, lang, s.profile, s.content.settings, s.content.strategy, cfg));
+  if (!result) return;
+  const copy = addDraft(ctx, copyDraft(d, { lang, text: result.text, title: `${d.title || "منشور"} (${LANG_LABEL[lang]})`, hashtags: result.hashtags.length ? result.hashtags : d.hashtags, slides: result.slides.length ? result.slides : d.slides, pollQuestion: result.pollQuestion || d.pollQuestion, pollOptions: result.pollOptions.length >= 2 ? result.pollOptions : d.pollOptions }));
   ctx.toast(`انعملت نسخة ${LANG_LABEL[lang]} جديدة`);
   open(copy.id);
 }
@@ -225,10 +225,11 @@ function writeBox(ctx: Ctx, d: Draft): HTMLElement {
     if (!subject && !details.value.trim() && !current.text.trim()) return ctx.toast("اكتب عن شو المنشور أول.", "error");
     ui.details = details.value;
     const rewriting = Boolean(current.text.trim()) && current.status !== "idea";
+    const kept = current.format === "carousel" && hasSlides(current) ? " الشرائح ضلت زي ما هي." : current.format === "poll" && hasPoll(current) ? " الاستطلاع ضل زي ما هو." : "";
     const before = lastVersion(ctx, d.id);
     const result = await runAi(ctx, "كتابة المنشور…", (cfg, progress) => writeDraft(ctx, cfg, d.id, { topic: subject, details: details.value, tone: ui.tone, length, progress }));
     if (!result) return;
-    Object.assign(ui, { note: rewriting ? "انكتب المنشور من جديد." : "", hooks: [], review: null, tags: [], undo: newVersion(ctx, d.id, before) });
+    Object.assign(ui, { note: rewriting ? `انكتب المنشور من جديد.${kept}` : "", hooks: [], review: null, tags: [], undo: newVersion(ctx, d.id, before) });
     ctx.store.emit();
   };
   return h("div", { class: "write-box" },
@@ -311,7 +312,7 @@ function aiResults(ctx: Ctx, d: Draft): HTMLElement | null {
       h("div", { class: "meters" }, meter("البداية", r.hook), meter("الوضوح", r.clarity), meter("القيمة", r.value), meter("دعوة للتفاعل", r.cta)),
       r.strengths.length ? h("div", {}, h("h3", {}, "نقاط القوة"), h("ul", { class: "notes" }, r.strengths.map((x) => h("li", {}, x)))) : null,
       r.fixes.length ? h("div", {}, h("h3", {}, "شو تحسّن"), h("ul", { class: "notes" }, r.fixes.map((x) => h("li", {}, x)))) : null,
-      h("button", { type: "button", class: "secondary small", onclick: () => rewrite(ctx, d, "improve", "تحسين المنشور…") }, "طبّق التحسينات"),
+      h("button", { type: "button", class: "secondary small", onclick: () => rewrite(ctx, d, "improve", "تحسين المنشور…", r.fixes) }, "طبّق التحسينات"),
     ));
   }
   return parts.length > 0 ? h("div", { class: "ai-results" }, parts) : null;
@@ -411,8 +412,8 @@ function pollEditor(ctx: Ctx, d: Draft): HTMLElement {
   );
 }
 
-function setImageSetting<K extends keyof ContentSettings>(ctx: Ctx, key: K, value: ContentSettings[K], emit = true): void {
-  ctx.store.update((s) => (s.content.settings[key] = value), { recompute: false, emit });
+function setImageSetting<K extends keyof ContentSettings>(ctx: Ctx, key: K, value: ContentSettings[K]): void {
+  ctx.store.update((s) => (s.content.settings[key] = value), { recompute: false });
 }
 
 function imageEditor(ctx: Ctx, d: Draft): HTMLElement {
@@ -426,7 +427,7 @@ function imageEditor(ctx: Ctx, d: Draft): HTMLElement {
     if (fromPrompt && !custom) return ctx.toast("اكتب وصف للصورة أول.", "error");
     patch(ctx, d.id, { imagePrompt: custom, imageText: overlay.value.trim().slice(0, 120) }, false);
     const result = await runAi(ctx, "تصميم الصورة بالذكاء الاصطناعي…", (cfg, progress) => designImage(ctx, cfg, d.id, { prompt: fromPrompt ? custom : "" }, progress));
-    if (!result) return;
+    if (!result) return ctx.store.emit();
     ui.headline = result.headline;
     ctx.store.emit();
     if (result.model !== result.wanted) ctx.toast(`حسابك ما بيقدر يستخدم ${result.wanted} (ممكن بدّه توثيق للمنظمة)، فاستعملت ${result.model}.`);
@@ -457,8 +458,8 @@ function imageEditor(ctx: Ctx, d: Draft): HTMLElement {
     h("button", { type: "button", "aria-pressed": String(settings.imageAspect === k), onclick: () => setImageSetting(ctx, "imageAspect", k as ImageAspect) }, IMAGE_ASPECT_LABEL[k])));
   const counts = select(Array.from({ length: MAX_IMAGE_COUNT }, (_, i): [string, string] => [String(i + 1), i === 0 ? "نسخة وحدة" : `${i + 1} نسخ`]), String(settings.imageCount), (v) => setImageSetting(ctx, "imageCount", Number(v)));
   const quality = select(IMAGE_QUALITIES.map((q): [string, string] => [q, IMAGE_QUALITY_LABEL[q]]), settings.imageQuality, (v) => setImageSetting(ctx, "imageQuality", v as ImageQuality));
-  const model = select(IMAGE_MODELS.map((m): [string, string] => [m, IMAGE_MODEL_LABEL[m] ?? m]), settings.imageModel, (v) => setImageSetting(ctx, "imageModel", v, false));
-  const cost = imageCostHint(settings.imageModel, settings.imageQuality, settings.imageCount);
+  const model = select([...new Set([...IMAGE_MODELS, settings.imageModel])].map((m): [string, string] => [m, IMAGE_MODEL_LABEL[m] ?? m]), settings.imageModel, (v) => setImageSetting(ctx, "imageModel", v));
+  const cost = imageCostHint(settings.imageQuality, settings.imageCount);
   const view = h("div", { class: "image-view" },
     d.imageId ? h("figure", { class: "current-image" },
       imageThumb(d.imageId, "image-large", "صورة المنشور"),
@@ -564,6 +565,13 @@ function publishPanel(ctx: Ctx, d: Draft): HTMLElement {
   );
 }
 
+function setStatus(ctx: Ctx, id: string, status: DraftStatus): void {
+  const date = status === "scheduled" && !findDraft(ctx, id)?.scheduledFor ? nextDates(ctx, 1)[0] ?? "" : "";
+  if (date) patch(ctx, id, { scheduledFor: date }, false);
+  ctx.store.update((s) => setDraftStatus(s.content, id, status, new Date().toISOString()), { recompute: false });
+  if (date) ctx.toast(`انجدول ${date}`);
+}
+
 export function renderEditor(ctx: Ctx, id: string, close: () => void, open: (id: string) => void): HTMLElement {
   const d = findDraft(ctx, id);
   if (!d) {
@@ -630,7 +638,7 @@ export function renderEditor(ctx: Ctx, id: string, close: () => void, open: (id:
             field("اللغة", langs),
             field("النوع", select(POST_FORMATS.map((f): [string, string] => [f, FORMAT_LABEL[f]]), d.format, (v) => patch(ctx, id, { format: v as Draft["format"] }))),
             field("المحور", h("input", { type: "text", list: "pillar-list", value: d.pillar, placeholder: "مثال: خبرات تقنية", onchange: (e: Event) => save({ pillar: (e.target as HTMLInputElement).value.trim() }) })),
-            field("الحالة", select(DRAFT_STATUSES.map((st): [string, string] => [st, STATUS_LABEL[st]]), d.status, (v) => ctx.store.update((s) => setDraftStatus(s.content, id, v as Draft["status"], new Date().toISOString()), { recompute: false }))),
+            field("الحالة", select(DRAFT_STATUSES.map((st): [string, string] => [st, STATUS_LABEL[st]]), d.status, (v) => setStatus(ctx, id, v as DraftStatus))),
             field("موعد النشر", h("div", { class: "date-pick" },
               dateInput(ctx, d.scheduledFor, "موعد النشر", (v) => updateDraft(ctx, id, (x) => ({ ...x, ...dateChange(x, v) }), false)),
               d.status !== "published" ? h("button", { type: "button", class: "link", onclick: () => {

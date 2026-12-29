@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { artDirection, composeImagePrompt, finalImagePrompt, freeDates, generateImage, imageModelChain, imageSize, planContent, planDates, planSeries, replaceHook, weekdayIndex, writePost } from "../src/ai/content";
+import { artDirection, composeImagePrompt, finalImagePrompt, freeDates, generateImage, imageModelChain, imageSizes, planContent, planDates, planSeries, replaceHook, weekdayIndex, writePost } from "../src/ai/content";
 import {
-  contentStats, emptyContent, foldPreview, mergeExportPosts, newDraft, postChecks, postKey, publishText, restoreDraftVersion, sanitizeContent, shareUrl, withHashtags, withVersion, type Post,
+  DEFAULT_IMAGE_MODEL, contentStats, emptyContent, foldPreview, mergeExportPosts, newDraft, postChecks, postKey, publishText, restoreDraftVersion, sanitizeContent, shareUrl, withHashtags, withVersion, type Post,
 } from "../src/core/content";
 import { sanitizeProfile } from "../src/core/profile";
-import { OpenAiError } from "../src/ai/openai";
 import { importExport } from "../src/io/exportImport";
 import { jpegPdf } from "../src/io/pdf";
 import { emptyState, exportStateZip, readStateZip, reviveState } from "../src/io/state";
@@ -114,14 +113,14 @@ describe("content helpers", () => {
     expect(content.drafts[0]?.format).toBe("text");
     expect(content.drafts[0]?.hashtags).toEqual(["#java", "#ok"]);
     expect(content.settings.postsPerWeek).toBe(14);
-    expect(content.settings.imageModel).toBe("gpt-image-2");
+    expect(content.settings.imageModel).toBe(DEFAULT_IMAGE_MODEL);
     expect(content.settings.imageQuality).toBe("medium");
     expect(content.settings.imageCount).toBe(4);
     expect(content.settings.imageAspect).toBe("portrait");
     expect(content.series).toHaveLength(1);
     expect(content.series[0]?.parts).toEqual([{ title: "P1", hook: "", angle: "", format: "text", why: "" }]);
-    expect(sanitizeContent({ settings: { imageModel: "gpt-image-1" } }).settings.imageModel).toBe("gpt-image-2");
-    expect(sanitizeContent({ settings: { imageModel: "dall-e-3" } }).settings.imageModel).toBe("gpt-image-2");
+    for (const imageModel of ["gpt-image-1", "gpt-image-1-mini", "gpt-image-1.5", "gpt-image-2", "gpt-image-2-2026-04-01"]) expect(sanitizeContent({ settings: { imageModel } }).settings.imageModel).toBe(DEFAULT_IMAGE_MODEL);
+    expect(sanitizeContent({ settings: { imageModel: "dall-e-3" } }).settings.imageModel).toBe(DEFAULT_IMAGE_MODEL);
     expect(sanitizeContent({ settings: { imageModel: "gpt-image-2.6-aurora" } }).settings.imageModel).toBe("gpt-image-2.6-aurora");
     expect(sanitizeContent(undefined)).toEqual(emptyContent());
   });
@@ -222,14 +221,15 @@ describe("content AI", () => {
     expect(result.text).toBe("Draft only");
   });
 
-  it("stops when the editor step hits a fatal error", async () => {
+  it("keeps the finished draft when the editor step hits a fatal error", async () => {
     let n = 0;
     vi.stubGlobal("fetch", vi.fn(async () => {
       n += 1;
       if (n === 3) return reply(401, { error: { message: "bad key" } });
       return reply(200, { choices: [{ message: { content: JSON.stringify({ text: "Draft" }) } }] });
     }));
-    await expect(writePost({ topic: "t", hook: "", pillar: "", format: "text", lang: "en", tone: "professional", length: "short", details: "" }, sanitizeProfile(sampleProfile()), [], null, emptyContent().settings, { key: "sk-test", model: "gpt-4.1-mini" })).rejects.toBeInstanceOf(OpenAiError);
+    const result = await writePost({ topic: "t", hook: "", pillar: "", format: "text", lang: "en", tone: "professional", length: "short", details: "" }, sanitizeProfile(sampleProfile()), [], null, emptyContent().settings, { key: "sk-test", model: "gpt-4.1-mini" });
+    expect(result.text).toBe("Draft");
   });
 
   it("builds the image from a visual brief of the post", async () => {
@@ -298,13 +298,23 @@ describe("content AI", () => {
     expect(dates).toEqual(["2026-12-03", "2026-12-08", "2026-12-10"]);
   });
 
-  it("uses LinkedIn sizes per model", () => {
-    expect(imageSize("gpt-image-2", "portrait")).toBe("1024x1280");
-    expect(imageSize("gpt-image-2.5-flare", "landscape")).toBe("1536x800");
-    expect(imageSize("gpt-image-1.5", "portrait")).toBe("1024x1536");
-    expect(imageSize("gpt-image-1-mini", "square")).toBe("1024x1024");
-    for (const size of ["1024x1280", "1536x800"]) expect(size.split("x").every((n) => Number(n) % 16 === 0)).toBe(true);
-    expect(imageModelChain("gpt-image-2.5-sunburst")).toEqual(["gpt-image-2.5-sunburst", "gpt-image-2", "gpt-image-1.5", "gpt-image-1-mini"]);
+  it("prefers LinkedIn sizes and keeps a standard size as a second choice", () => {
+    expect(imageSizes("portrait")).toEqual(["1024x1280", "1024x1536"]);
+    expect(imageSizes("landscape")).toEqual(["1536x800", "1536x1024"]);
+    expect(imageSizes("square")).toEqual(["1024x1024"]);
+    expect(imageModelChain("gpt-image-2.5-sunburst")).toEqual(["gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare"]);
+  });
+
+  it("retries the same model with a standard size when the size is rejected", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      calls.push(body);
+      return body.size === "1024x1280" ? reply(400, { error: { message: "Invalid value: '1024x1280' for size." } }) : reply(200, { data: [{ b64_json: "AAAA" }] });
+    }));
+    const image = await generateImage({ key: "sk-test", model: "m" }, { model: DEFAULT_IMAGE_MODEL, prompt: "x", aspect: "portrait", quality: "low", count: 1 });
+    expect(image).toMatchObject({ model: DEFAULT_IMAGE_MODEL, size: "1024x1536" });
+    expect(calls.map((c) => c.model)).toEqual([DEFAULT_IMAGE_MODEL, DEFAULT_IMAGE_MODEL]);
   });
 
   it("builds the final prompt with exact overlay text or no text", () => {
@@ -320,14 +330,14 @@ describe("content AI", () => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       calls.push(body);
       if (body.model === "gpt-image-2.5-sunburst") return reply(404, { error: { message: "The model `gpt-image-2.5-sunburst` does not exist or you do not have access to it." } });
-      if (body.model === "gpt-image-2") return reply(403, { error: { message: "Your organization must be verified to use the model `gpt-image-2`." } });
+      if (body.model === "gpt-image-2.6-flare") return reply(403, { error: { message: "Your organization must be verified to use the model `gpt-image-2.6-flare`." } });
       return reply(200, { data: [{ b64_json: "AAAA" }, { b64_json: "BBBB" }] });
     }));
     const image = await generateImage({ key: "sk-test", model: "gpt-4.1-mini" }, { model: "gpt-image-2.5-sunburst", prompt: "desk", aspect: "portrait", quality: "high", count: 2 });
-    expect(image.model).toBe("gpt-image-1.5");
-    expect(image.size).toBe("1024x1536");
+    expect(image.model).toBe("gpt-image-2.6-sunburst");
+    expect(image.size).toBe("1024x1280");
     expect(image.images).toEqual([{ b64: "AAAA", type: "image/webp" }, { b64: "BBBB", type: "image/webp" }]);
-    expect(calls.map((c) => c.model)).toEqual(["gpt-image-2.5-sunburst", "gpt-image-2", "gpt-image-1.5"]);
+    expect(calls.map((c) => c.model)).toEqual(["gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]);
     expect(calls[0]).toMatchObject({ size: "1024x1280", quality: "high", n: 2, output_format: "webp" });
     expect(calls.every((c) => !("response_format" in c))).toBe(true);
   });
@@ -335,7 +345,7 @@ describe("content AI", () => {
   it("does not retry other models on a safety rejection", async () => {
     const fetch = vi.fn(async () => reply(400, { error: { message: "Your request was rejected by the safety system. model output" } }));
     vi.stubGlobal("fetch", fetch);
-    await expect(generateImage({ key: "sk-test", model: "m" }, { model: "gpt-image-2", prompt: "x", aspect: "square", quality: "low", count: 1 })).rejects.toThrow(/safety/);
+    await expect(generateImage({ key: "sk-test", model: "m" }, { model: DEFAULT_IMAGE_MODEL, prompt: "x", aspect: "square", quality: "low", count: 1 })).rejects.toThrow(/safety/);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
