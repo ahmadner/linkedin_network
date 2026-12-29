@@ -61,6 +61,13 @@ export function todayIso(): string {
   return iso(now.getFullYear(), now.getMonth() + 1, now.getDate()) ?? now.toISOString().slice(0, 10);
 }
 
+export function localDay(at: string): string {
+  if (at.length <= 10) return at;
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return at.slice(0, 10);
+  return iso(d.getFullYear(), d.getMonth() + 1, d.getDate()) ?? at.slice(0, 10);
+}
+
 export function daysBetween(from: string, to: string): number {
   return Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS);
 }
