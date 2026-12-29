@@ -15,12 +15,30 @@ export const STAGE_LABEL: Record<ConversationStage, string> = {
 
 export const TONE_LABEL: Record<ConversationTone, string> = { positive: "إيجابية", neutral: "عادية", negative: "سلبية" };
 
+export function toSecond(at: string): string {
+  return at.slice(0, 19);
+}
+
 export function isStale(analysis: ConversationAnalysis, history: StoredMessage[]): boolean {
   const last = history[history.length - 1];
-  return analysis.messageCount !== history.length || analysis.lastMessageAt !== (last?.at ?? "");
+  return toSecond(analysis.lastMessageAt) !== toSecond(last?.at ?? "");
 }
 
 export function awaitingMyReply(history: StoredMessage[]): boolean {
   const last = history[history.length - 1];
   return Boolean(last && !last.outgoing);
+}
+
+const ARABIC_WORD = /[\u0600-\u06FF]+/g;
+const LATIN_WORD = /[A-Za-z]+/g;
+const URL_TEXT = /https?:\/\/\S+/g;
+const MIXED_RATIO = 3;
+
+export function textDir(text: string): "rtl" | "ltr" {
+  const plain = text.replace(URL_TEXT, " ");
+  const arabic = plain.match(ARABIC_WORD)?.length ?? 0;
+  const latin = plain.match(LATIN_WORD)?.length ?? 0;
+  if (arabic === 0) return "ltr";
+  const startsArabic = plain.search(ARABIC_WORD) < plain.search(LATIN_WORD);
+  return arabic > latin || (startsArabic && arabic * MIXED_RATIO >= latin) ? "rtl" : "ltr";
 }

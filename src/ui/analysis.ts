@@ -1,11 +1,13 @@
 import { analyzeConversation, type ConversationPartner } from "../ai/features";
-import { isStale, STAGE_LABEL, TONE_LABEL } from "../core/conversation";
+import { isStale, STAGE_LABEL, textDir, TONE_LABEL } from "../core/conversation";
 import { todayIso } from "../core/dates";
 import type { Contact, StoredMessage } from "../core/types";
 import { badge, runAi, type Ctx } from "./context";
 import { copyText, h } from "./dom";
 import { icon } from "./icons";
 import { queueMessages } from "./views/outreach";
+
+export { textDir };
 
 export interface AnalysisTarget {
   key: string;
@@ -15,10 +17,6 @@ export interface AnalysisTarget {
 }
 
 const STAGE_TONE: Record<string, string> = { opportunity: "good", waiting_me: "bad", gone_cold: "warn", closed: "" };
-
-export function textDir(text: string): string {
-  return /[؀-ۿ]/.test(text) ? "rtl" : "ltr";
-}
 
 export function messageBlock(title: string, text: string, limit?: number, queue?: () => void): HTMLElement {
   const copy = h("button", { type: "button", class: "link" }, "نسخ");

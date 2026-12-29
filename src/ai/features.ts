@@ -138,7 +138,7 @@ export async function generateTemplate(contact: Contact, profile: Profile, histo
 
 const ANALYZE_SYSTEM = [
   NAME_RULE,
-  "You read a LinkedIn conversation between the user (\"me\") and one contact (\"them\"), oldest message first, and judge where it stands for the user's goal.",
+  "You read a LinkedIn conversation between the user (\"me\") and one contact (\"them\"), oldest message first. In a group chat, from holds the name of the member who wrote the message. Read it and judge where it stands for the user's goal.",
   `Pick stage from: ${STAGES.join(", ")}. waiting_me means they wrote last and expect an answer; waiting_them means the user wrote last; opportunity means a job, referral, interview or meeting is on the table; gone_cold means no activity for a long time without closure.`,
   `Pick tone from: ${TONES.join(", ")}, judging how the contact feels about the user.`,
   "summary_ar: two short sentences in natural Levantine (Jordanian) Arabic on what was discussed and where it stopped. next_step_ar: one concrete next step in the same Arabic.",
@@ -151,30 +151,34 @@ export type ConversationPartner = Pick<Contact, "greetingName" | "positionPrimar
 export async function analyzeConversation(contact: ConversationPartner, profile: Profile, history: StoredMessage[], cfg: AiConfig, today: string): Promise<ConversationAnalysis> {
   if (history.length === 0) throw new Error("There is no conversation with this contact");
   const limit = profile.messaging.message_char_limit;
+  const group = history.some((m) => m.to.length > 1);
   const input = {
     today,
     goal: profile.targeting.goal,
     me: myFacts(profile),
     them: { first_name: contact.greetingName, role: contact.positionPrimary || contact.positionClean, company: contact.companyClean },
-    conversation: history.slice(-20).map((m) => ({ from: m.outgoing ? "me" : "them", date: m.at.slice(0, 10), text: m.content.slice(0, 600) })),
+    conversation: history.slice(-20).map((m) => ({ from: m.outgoing ? "me" : (group && m.from.name) || "them", date: m.at.slice(0, 10), text: m.content.slice(0, 600) })),
   };
   const { data, model } = await chatJson(cfg, ANALYZE_SYSTEM, JSON.stringify(input));
   const raw = asRecord(data);
   const stage = asString(raw.stage, 40) as ConversationStage;
   const tone = asString(raw.tone, 40) as ConversationTone;
   const last = history[history.length - 1]!;
-  return {
+  const waiting: ConversationStage = last.outgoing ? "waiting_them" : "waiting_me";
+  const result: ConversationAnalysis = {
     model,
     generatedAt: new Date().toISOString(),
     messageCount: history.length,
     lastMessageAt: last.at,
-    stage: STAGES.includes(stage) ? stage : last.outgoing ? "waiting_them" : "waiting_me",
+    stage: STAGES.includes(stage) && stage !== "waiting_me" && stage !== "waiting_them" ? stage : waiting,
     tone: TONES.includes(tone) ? tone : "neutral",
     summary_ar: asString(raw.summary_ar, 800).trim(),
     next_step_ar: asString(raw.next_step_ar, 400).trim(),
     reply_ar: clip(asString(raw.reply_ar, 8000).trim(), limit),
     reply_en: clip(asString(raw.reply_en, 8000).trim(), limit),
   };
+  if (!result.summary_ar && !result.next_step_ar && !result.reply_ar && !result.reply_en) throw new Error("The model returned an empty analysis");
+  return result;
 }
 
 const PLAY_SYSTEM = [

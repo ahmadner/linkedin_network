@@ -1,5 +1,6 @@
+import { toSecond } from "./conversation";
 import { conversationKey } from "./dataset";
-import { threadUrl } from "./links";
+import { conversationUrl } from "./links";
 import { asRecord, asString } from "./profile";
 import { personKey } from "./text";
 import type { Party, StoredMessage } from "./types";
@@ -54,6 +55,35 @@ function counterpartOf(m: StoredMessage): Party[] {
   return parties.filter((p) => p.slug || p.name);
 }
 
+type PartyTest = (p: Party) => boolean;
+
+function ownerIn(messages: StoredMessage[]): PartyTest | null {
+  const slugs = new Set<string>();
+  const names = new Set<string>();
+  for (const { outgoing, from } of messages) {
+    if (!outgoing) continue;
+    if (from.slug) slugs.add(from.slug);
+    const name = personKey(from.name);
+    if (name) names.add(name);
+  }
+  if (slugs.size === 0 && names.size === 0) return null;
+  return (p) => (p.slug && slugs.size > 0 ? slugs.has(p.slug) : names.has(personKey(p.name)));
+}
+
+function membersOf(m: StoredMessage, counterpart: Party[], isOwner: PartyTest | null): Party[] {
+  if (m.outgoing || m.to.length < 2 || !isOwner) return counterpart;
+  return [...counterpart, ...m.to.filter((p) => (p.slug || p.name) && !isOwner(p))];
+}
+
+function mergeNamesakes(people: Party[]): Party[] {
+  const linked = new Map<string, number>();
+  for (const p of people) {
+    const key = p.slug ? personKey(p.name) : "";
+    if (key) linked.set(key, (linked.get(key) ?? 0) + 1);
+  }
+  return people.filter((p) => p.slug || linked.get(personKey(p.name)) !== 1);
+}
+
 function threadKey(m: StoredMessage): string {
   const id = conversationKey(m.conversationId);
   if (id) return `c|${id}`;
@@ -64,9 +94,9 @@ function byTime(a: StoredMessage, b: StoredMessage): number {
   return a.at < b.at ? -1 : a.at > b.at ? 1 : 0;
 }
 
-function conversationOf(key: string, list: StoredMessage[]): Conversation {
+function conversationOf(key: string, list: StoredMessage[], isOwner: PartyTest | null): Conversation {
   list.sort(byTime);
-  const thread = threadUrl(list);
+  const thread = conversationUrl(list[0]!.conversationId);
   const items: InboxItem[] = new Array<InboxItem>(list.length);
   const people = new Map<string, Party>();
   let laterIn = false;
@@ -75,7 +105,7 @@ function conversationOf(key: string, list: StoredMessage[]): Conversation {
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const message = list[i]!;
     const counterpart = counterpartOf(message);
-    for (const p of counterpart) {
+    for (const p of membersOf(message, counterpart, isOwner)) {
       const id = partyKey(p);
       const known = people.get(id);
       if (!known || (!known.name && p.name)) people.set(id, p);
@@ -87,7 +117,7 @@ function conversationOf(key: string, list: StoredMessage[]): Conversation {
     else laterIn = true;
   }
   const last = list[list.length - 1]!;
-  const party = [...people.values()];
+  const party = mergeNamesakes([...people.values()]);
   return {
     key,
     items,
@@ -108,7 +138,8 @@ export function buildConversations(messages: StoredMessage[]): Conversation[] {
     if (list) list.push(m);
     else groups.set(key, [m]);
   }
-  return [...groups].map(([key, list]) => conversationOf(key, list)).sort((a, b) => byTime(b.last, a.last));
+  const isOwner = ownerIn(messages);
+  return [...groups].map(([key, list]) => conversationOf(key, list, isOwner)).sort((a, b) => byTime(b.last, a.last));
 }
 
 let cached: { messages: StoredMessage[]; length: number; conversations: Conversation[] } | null = null;
@@ -122,7 +153,7 @@ export function conversations(messages: StoredMessage[]): Conversation[] {
 
 export function activeOverride(conv: Pick<Conversation, "key" | "last">, overrides: Record<string, InboxOverride>): InboxOverride | null {
   const o = overrides[conv.key];
-  return o && conv.last.at <= o.at ? o : null;
+  return o && toSecond(conv.last.at) <= toSecond(o.at) ? o : null;
 }
 
 export function statusOf(conv: Conversation, overrides: Record<string, InboxOverride>): ConversationStatus {
