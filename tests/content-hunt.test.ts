@@ -1,8 +1,9 @@
 import { localDay, localStamp } from "../src/core/dates";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  contentStats, copyDraft, dateChange, draftPosts, draftTitle, emptyContent, foldPreview, mergeExportPosts, mergeSyncedPosts, newDraft, postKey, postsSince, publishText, sanitizeContent, searchFold, setDraftStatus, withHashtags, type Post,
+  contentStats, copyDraft, dateChange, draftPosts, draftTitle, emptyContent, foldPreview, mergeExportPosts, mergeSyncedPosts, newDraft, postKey, postsSince, publishText, sanitizeContent, setDraftStatus, withHashtags, type Post,
 } from "../src/core/content";
+import { searchMatcher } from "../src/core/search";
 
 const SHARE = "urn:li:share:7260000000000000001";
 const SHARE_2 = "urn:li:share:7360000000000000002";
@@ -146,6 +147,6 @@ describe("post text", () => {
   });
 
   it("searches Arabic without hamza and diacritics but keeps hashtags", () => {
-    expect(searchFold("أوّل تجربة\nمع #Java")).toBe(searchFold("اول تجربه مع #java"));
+    expect(searchMatcher("اول تجربه مع #java")("أوّل تجربة\nمع #Java")).toBe(true);
   });
 });

@@ -3,6 +3,9 @@ import { FUNCTION_LABELS, INDUSTRY_LABELS } from "../../core/classify";
 import { STAGE_LABEL, STAGES } from "../../core/conversation";
 import { conversationIndex } from "../../core/conversations";
 import { localStamp, todayIso } from "../../core/dates";
+import { awaitingThem } from "../../core/history";
+import { joinedRecently, repliesDue, repliesStale } from "../../core/insights";
+import { followUpDue, worthStarting } from "../../core/opportunities";
 import { MAX_BATCH, MESSAGE_SOURCES, messageFor, type MessageSource } from "../../core/outreach";
 import { newTracking } from "../../core/pipeline";
 import { contactMatches, searchTerms } from "../../core/search";
@@ -24,13 +27,16 @@ const THREAD_SIZE = 30;
 type SortKey = "score" | "fullName" | "companyClean" | "seniorityRank" | "daysSinceContact";
 type FilterKey = "bucket" | "mode" | "status" | "fn" | "industry" | "tag" | "stage";
 type Tab = "overview" | "thread" | "messages" | "track";
-export type Preset = "" | "reply" | "waiting" | "fresh";
+export type Preset = "" | "reply" | "stale" | "follow_up" | "waiting" | "start" | "new";
 
 const PRESETS: Array<[Preset, string]> = [
   ["", "الكل"],
   ["reply", "بدهم رد منك"],
+  ["follow_up", "وقت متابعتهم"],
+  ["start", "أولوية عالية ابدأ معهم"],
   ["waiting", "بانتظار ردهم"],
-  ["fresh", "أولوية عالية ما تواصلت معهم"],
+  ["stale", "رسائل أقدم من شهر"],
+  ["new", "جداد بآخر 30 يوم"],
 ];
 
 const SORTS: Array<[SortKey, string]> = [
@@ -90,10 +96,15 @@ function closeDrawer(rerender: () => void): void {
 }
 
 function inPreset(c: Contact): boolean {
-  if (view.preset === "reply") return awaitingMe(c);
-  if (view.preset === "waiting") return c.mode === "nudge";
-  if (view.preset === "fresh") return c.mode === "cold" && (c.bucket === "A" || c.bucket === "B");
-  return true;
+  switch (view.preset) {
+    case "reply": return repliesDue(c);
+    case "stale": return repliesStale(c);
+    case "follow_up": return followUpDue(c);
+    case "waiting": return awaitingThem(c);
+    case "start": return worthStarting(c);
+    case "new": return joinedRecently(c, todayIso());
+    default: return true;
+  }
 }
 
 function matches(c: Contact, analyses: Record<string, ConversationAnalysis>, terms: string[]): boolean {
@@ -389,7 +400,7 @@ export function showCompany(ctx: Ctx, company: CompanyFilter): void {
 export function showContacts(ctx: Ctx, preset: Preset, company: CompanyFilter | null = null): void {
   Object.assign(view, { preset, q: "", company, bucket: "", mode: "", status: "", fn: "", industry: "", tag: "", stage: "", page: 0, selected: "" });
   view.picked.clear();
-  if (preset === "reply" || preset === "waiting") Object.assign(view, { sort: "daysSinceContact", desc: false });
+  if (preset === "reply" || preset === "stale" || preset === "waiting") Object.assign(view, { sort: "daysSinceContact", desc: false });
   else Object.assign(view, { sort: "score", desc: true });
   ctx.go("contacts");
 }

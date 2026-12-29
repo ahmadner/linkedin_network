@@ -3,9 +3,10 @@ import {
   type PlanItem, type SeriesPlan,
 } from "../../ai/content";
 import {
-  clip, contentStats, dayKey, draftPosts, draftTitle, DRAFT_STATUSES, FORMAT_LABEL, hasArabic, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, LANG_LABEL, MAX_IMAGE_COUNT, newDraft, newId, normalizeHashtag, POST_FORMATS, searchFold, STATUS_LABEL, WEEKDAYS_AR,
+  clip, contentStats, dayKey, draftPosts, draftTitle, DRAFT_STATUSES, FORMAT_LABEL, hasArabic, IMAGE_ASPECTS, IMAGE_MODELS, IMAGE_QUALITIES, LANG_LABEL, MAX_IMAGE_COUNT, newDraft, newId, normalizeHashtag, POST_FORMATS, STATUS_LABEL, WEEKDAYS_AR,
   type ContentIdea, type ContentLang, type Draft, type DraftStatus, type ImageAspect, type ImageQuality, type Post, type PostFormat, type PostMetrics,
 } from "../../core/content";
+import { searchMatcher } from "../../core/search";
 import { localDay, todayIso } from "../../core/dates";
 import { barFill, columnChart } from "../charts";
 import { ago, badge, card, emptyState, kpi, runAi, type Ctx } from "../context";
@@ -372,10 +373,10 @@ function quickIdea(ctx: Ctx): HTMLElement {
 
 function renderBoard(ctx: Ctx): HTMLElement {
   const content = ctx.store.state.content;
-  const q = searchFold(ui.search);
+  const found = searchMatcher(ui.search);
   const pillars = [...new Set(content.drafts.map((d) => d.pillar).filter(Boolean))];
   if (!pillars.includes(ui.pillar)) ui.pillar = "";
-  const visible = content.drafts.filter((d) => (!ui.pillar || d.pillar === ui.pillar) && (!q || searchFold(`${d.title} ${d.text} ${d.pillar}`).includes(q)));
+  const visible = content.drafts.filter((d) => (!ui.pillar || d.pillar === ui.pillar) && found(d.title, d.text, d.pillar));
   const search = h("input", { type: "search", value: ui.search, placeholder: "دوّر بالمسودات", "aria-label": "دوّر بالمسودات" });
   search.addEventListener("input", () => {
     ui.search = search.value;
@@ -726,8 +727,8 @@ function engagementOf(p: Post): number {
 
 function renderPosts(ctx: Ctx): HTMLElement {
   const posts = ctx.store.state.content.posts;
-  const q = searchFold(ui.postSearch);
-  const filtered = posts.filter((p) => !q || searchFold(p.text).includes(q));
+  const found = searchMatcher(ui.postSearch);
+  const filtered = posts.filter((p) => found(p.text));
   const sorted = ui.postSort === "top" ? [...filtered].sort((a, b) => engagementOf(b) - engagementOf(a) || b.at.localeCompare(a.at)) : filtered;
   const search = h("input", { type: "search", value: ui.postSearch, placeholder: "دوّر بمنشوراتك", "aria-label": "دوّر بمنشوراتك" });
   search.addEventListener("change", () => {

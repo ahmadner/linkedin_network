@@ -1,10 +1,10 @@
 import {
-  categoryPageUrl, companiesUrl, CONNECTION_ENDPOINTS, conversationsPageUrl, findGraphqlUrls, graphqlFailed, messagesUrl, nextCursorOf, parseConnections, parseConversations, parseCurrentCompanies,
-  parseMe, parseMessages, pickMessengerQueries, threadPageUrl, VOYAGER, type MessengerQueries, type ParsedConversation, type QueryIds,
+  categoryPageUrl, companiesUrl, CONNECTION_ENDPOINTS, conversationsPageUrl, findGraphqlUrls, graphqlFailed, messagesUrl, nextCursorOf, pageRows, parseConnections, parseConversations, parseCurrentCompanies,
+  parseMe, parseMessages, pickMessengerQueries, threadPageUrl, VOYAGER, type MessengerQueries, type ParsedConversation, type QueryIds, type SlugIndex,
 } from "./linkedin";
 import type { BridgedRequest, CollectedConnection, CollectedMessage, ErrorResponse, JobStatus, Request, SyncOptions, SyncSince } from "./protocol";
-import { allConnections, clearCollected, count, loadJob, loadPostsJob, page, putConnections, putMessages, saveJob } from "./store";
-import { companyTargets, dayBefore, HOUR_MS, messagesSinceMs, sanitizeOptions, sanitizeSince, withUnread } from "./options";
+import { allConnections, clearCollected, count, knownSlugs, loadJob, loadPostsJob, page, putConnections, putMessages, saveJob } from "./store";
+import { companyTargets, dayBefore, HOUR_MS, messagesSinceMs, nextUnread, resumeWindowMs, sanitizeOptions, sanitizeSince, withUnread, type UnreadThread } from "./options";
 import { OUTBOX_ALARM, outboxStatus, processOutbox, readCandidates, startOutbox, stopOutbox } from "./outbox";
 import { cancelPosts, POSTS_ALARM, runPostsJob, startPosts } from "./postsSync";
 import { AuthError, closeTabs, FEED_URL, isFatal, linkedinTab as sharedLinkedinTab, messengerQueryNames, openTab as openSharedTab, pageRequest, resourceUrls, sleep, StopError } from "./tab";
@@ -16,7 +16,7 @@ const ALARM = "lnt-resume";
 const MESSAGING_URL = "https://www.linkedin.com/messaging/";
 const MAX_CONNECTION_PAGES = 1000;
 const MAX_THREAD_FAILURES = 5;
-const RESUME_WINDOW_MS = 30 * 60_000;
+const MAX_UNREADABLE_PAGES = 3;
 const QUERY_ATTEMPTS = 4;
 const RECENT_CATEGORIES = ["PRIMARY_INBOX", "SECONDARY_INBOX"];
 const ALL_CATEGORIES = [...RECENT_CATEGORIES, "INMAIL", "ARCHIVED"];
@@ -27,6 +27,7 @@ const GRAPHQL_PATTERN = "https://www.linkedin.com/voyager/api/voyagerMessagingGr
 
 let running = false;
 let cancelRequested = false;
+let slugs: SlugIndex = new Map();
 let starting: Promise<unknown> = Promise.resolve();
 
 const politeDelay = (): Promise<void> => sleep(1200 + Math.random() * 1300);
@@ -62,39 +63,49 @@ function note(job: JobStatus, text: string): void {
   if (!job.notes.includes(text)) job.notes.push(text);
 }
 
-async function syncConnections(job: JobStatus, tabId: number): Promise<void> {
-  let endpoint = -1;
-  for (let pages = 0; pages < MAX_CONNECTION_PAGES; pages += 1) {
-    let items: CollectedConnection[] = [];
-    if (endpoint < 0) {
-      let answered = false;
-      for (let i = 0; i < CONNECTION_ENDPOINTS.length; i += 1) {
-        try {
-          items = parseConnections(await pageFetch(tabId, CONNECTION_ENDPOINTS[i]!(job.cursor.connectionsStart)));
-          answered = true;
-        } catch (error) {
-          if (isFatal(error)) throw error;
-          continue;
-        }
-        if (items.length > 0) {
-          endpoint = i;
-          break;
-        }
-      }
-      if (!answered) throw new Error("LinkedIn connection endpoints did not answer. LinkedIn may have changed them.");
-    } else {
-      items = parseConnections(await pageFetch(tabId, CONNECTION_ENDPOINTS[endpoint]!(job.cursor.connectionsStart)));
+interface FirstPage {
+  endpoint: number;
+  body: unknown;
+}
+
+async function findConnections(tabId: number, start: number): Promise<FirstPage> {
+  let answered: FirstPage | null = null;
+  for (const [endpoint, url] of CONNECTION_ENDPOINTS.entries()) {
+    try {
+      const body = await pageFetch(tabId, url(start));
+      if (parseConnections(body).length > 0) return { endpoint, body };
+      answered ??= { endpoint, body };
+    } catch (error) {
+      if (isFatal(error)) throw error;
     }
-    if (items.length === 0) {
+  }
+  if (!answered) throw new Error("LinkedIn connection endpoints did not answer. LinkedIn may have changed them.");
+  return answered;
+}
+
+async function syncConnections(job: JobStatus, tabId: number): Promise<void> {
+  job.allPeople ??= !(await chrome.storage.local.get("peopleIndexed")).peopleIndexed;
+  const since = job.options.photos || job.allPeople ? "" : dayBefore(job.since.newestConnectionAt);
+  let endpoint = -1;
+  let unreadable = 0;
+  for (let pages = 0; pages < MAX_CONNECTION_PAGES; pages += 1) {
+    let body: unknown;
+    if (endpoint < 0) ({ endpoint, body } = await findConnections(tabId, job.cursor.connectionsStart));
+    else body = await pageFetch(tabId, CONNECTION_ENDPOINTS[endpoint]!(job.cursor.connectionsStart));
+    const items = parseConnections(body);
+    const rows = Math.max(items.length, pageRows(body));
+    if (rows === 0) {
       if (job.cursor.connectionsStart === 0) note(job, "LinkedIn returned no connections, so people were not updated.");
+      else if (job.allPeople) await chrome.storage.local.set({ peopleIndexed: true });
       return;
     }
+    unreadable = items.length > 0 ? 0 : unreadable + 1;
+    if (unreadable >= MAX_UNREADABLE_PAGES) throw new Error("LinkedIn connection endpoints did not answer in a known format. LinkedIn may have changed them.");
     await putConnections(items);
     job.counts.connections = await count("connections");
-    job.cursor.connectionsStart += items.length;
+    job.cursor.connectionsStart += rows;
     await save(job);
-    const since = dayBefore(job.since.newestConnectionAt);
-    if (!job.options.photos && since && items.every((c) => c.connectedAt !== "" && c.connectedAt < since)) return;
+    if (since && items.length > 0 && items.every((c) => c.connectedAt !== "" && c.connectedAt < since)) return;
     await politeDelay();
   }
   note(job, "Stopped connections after the safety page limit");
@@ -200,7 +211,7 @@ async function graphql(tabId: number, url: string): Promise<unknown> {
 async function keepConversationPage(job: JobStatus, conversations: Map<string, ParsedConversation>, body: unknown, sinceMs: number): Promise<ParsedConversation[]> {
   const items = parseConversations(body);
   for (const c of items) conversations.set(c.urn, c);
-  const inline = parseMessages(body, new Map(items.map((c) => [c.urn, c])), job.owner).filter((m) => Date.parse(m.at) > sinceMs);
+  const inline = parseMessages(body, new Map(items.map((c) => [c.urn, c])), job.owner, "", slugs).filter((m) => Date.parse(m.at) > sinceMs);
   if (inline.length > 0) await putMessages(inline);
   job.counts.conversations = conversations.size;
   job.counts.messages = await count("messages");
@@ -278,7 +289,7 @@ async function readConversations(job: JobStatus, tabId: number, ids: QueryIds, s
   const seen = new Set<string>();
   let before = job.cursor.conversationsBefore;
   while (conversations.size < job.options.maxConversations) {
-    const body = await pageFetch(tabId, conversationsPageUrl(ids.conversations, before));
+    const body = await graphql(tabId, conversationsPageUrl(ids.conversations, before));
     const pageItems = await keepConversationPage(job, conversations, body, sinceMs);
     const fresh = pageItems.filter((c) => !seen.has(c.urn));
     for (const c of pageItems) seen.add(c.urn);
@@ -297,8 +308,29 @@ async function readConversations(job: JobStatus, tabId: number, ids: QueryIds, s
   await startThreads(job, false);
 }
 
+interface UnreadStore {
+  threads: UnreadThread[];
+  conversations: ParsedConversation[];
+}
+
+async function storedUnread(): Promise<UnreadStore> {
+  return ((await chrome.storage.local.get("unreadThreads")).unreadThreads as UnreadStore | undefined) ?? { threads: [], conversations: [] };
+}
+
+async function keepUnread(job: JobStatus): Promise<void> {
+  if (!job.unreadThreads) return;
+  const previous = await storedUnread();
+  const known = new Map([...previous.conversations, ...(await loadConversations())].map((c) => [c.urn, c]));
+  const threads = nextUnread(previous.threads, job.unreadThreads, job.cursor.threadsFrom ?? 0).filter((t) => known.has(t.urn));
+  await chrome.storage.local.set({ unreadThreads: { threads, conversations: threads.map((t) => known.get(t.urn)!) } satisfies UnreadStore });
+}
+
 async function readThreads(job: JobStatus, sinceMs: number, fetchThread: (conversationUrn: string) => Promise<unknown>): Promise<void> {
-  const changed = (await loadConversations()).filter((c) => c.lastActivityAt > sinceMs);
+  const unread = await storedUnread();
+  const from = new Map(unread.threads.map((t) => [t.urn, Math.min(t.from, sinceMs)]));
+  const recent = (await loadConversations()).filter((c) => c.lastActivityAt > sinceMs);
+  const recentUrns = new Set(recent.map((c) => c.urn));
+  const changed = [...recent, ...unread.conversations.filter((c) => !recentUrns.has(c.urn))];
   const byUrn = new Map(changed.map((c) => [c.urn, c]));
   const lost: string[] = [];
   let read = 0;
@@ -311,7 +343,7 @@ async function readThreads(job: JobStatus, sinceMs: number, fetchThread: (conver
     if (!urn) break;
     let failure = "";
     try {
-      const items: CollectedMessage[] = parseMessages(await fetchThread(urn), byUrn, job.owner, urn).filter((m) => Date.parse(m.at) > sinceMs);
+      const items: CollectedMessage[] = parseMessages(await fetchThread(urn), byUrn, job.owner, urn, slugs).filter((m) => Date.parse(m.at) > (from.get(urn) ?? sinceMs));
       if (items.length > 0) await putMessages(items);
       read += 1;
       failures = 0;
@@ -325,7 +357,7 @@ async function readThreads(job: JobStatus, sinceMs: number, fetchThread: (conver
     if (retrying) job.cursor.retryThreads = retry.slice(1);
     else job.cursor.conversationIndex = index + 1;
     const last = retrying && retry.length === 1;
-    if (failure && (failures >= MAX_THREAD_FAILURES || (last && read === 0))) {
+    if (failure && (failures >= MAX_THREAD_FAILURES || (last && read === 0 && recentUrns.has(urn)))) {
       job.cursor.retryThreads = [...lost, ...(job.cursor.retryThreads ?? [])];
       await save(job);
       throw new Error(`full threads failed ${failures} times in a row (${failure})`);
@@ -335,12 +367,15 @@ async function readThreads(job: JobStatus, sinceMs: number, fetchThread: (conver
     await save(job);
     await politeDelay();
   }
+  job.cursor.threadsFrom = sinceMs;
+  job.unreadThreads = lost;
   if (lost.length > 0) note(job, `${lost.length} conversations could not be read in full and were skipped.`);
 }
 
 async function syncMessages(job: JobStatus): Promise<void> {
   const { messagesFrom } = await chrome.storage.local.get("messagesFrom");
   const sinceMs = withUnread(messagesSinceMs(job.since.newestMessageAt, job.options.quick === true), Number(messagesFrom) || 0, Date.now());
+  slugs = await knownSlugs();
   const nextFrom = Date.parse(job.startedAt) - HOUR_MS;
   job.messagesFrom = sinceMs || nextFrom;
   if (await readMessages(job, sinceMs)) job.messagesFrom = nextFrom;
@@ -374,7 +409,7 @@ async function readMessages(job: JobStatus, sinceMs: number): Promise<boolean> {
     note(job, "Only the latest message of each conversation was read. Open any conversation on linkedin.com/messaging, then sync again for full threads.");
     return false;
   }
-  await readThreads(job, sinceMs, (urn) => pageFetch(tabId, messagesUrl(ids.messages, urn)));
+  await readThreads(job, sinceMs, (urn) => graphql(tabId, messagesUrl(ids.messages, urn)));
   return true;
 }
 
@@ -435,7 +470,7 @@ function resumable(previous: JobStatus | null, since: SyncSince, options: SyncOp
   if (!previous || previous.state === "done" || !sameSince(previous.since, since)) return false;
   if (options.photos && !previous.options.photos) return false;
   if (previous.state === "running") return true;
-  return Date.now() - Date.parse(previous.updatedAt) < RESUME_WINDOW_MS;
+  return Date.now() - Date.parse(previous.updatedAt) < resumeWindowMs(since);
 }
 
 function start(since: SyncSince, options: SyncOptions): Promise<JobStatus> {
@@ -465,6 +500,18 @@ async function begin(since: SyncSince, options: SyncOptions): Promise<JobStatus>
   await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
   void runJob();
   return job;
+}
+
+async function clearAfterCollect(): Promise<void> {
+  const job = await loadJob();
+  if (running || job?.state === "running") return;
+  if (job?.state === "done" && !job.collected) {
+    if (job.messagesFrom) await chrome.storage.local.set({ messagesFrom: job.messagesFrom });
+    await keepUnread(job);
+    await saveJob({ ...job, collected: true });
+  }
+  await clearCollected();
+  await chrome.storage.local.remove("conversations");
 }
 
 async function handle(request: Request): Promise<unknown> {
@@ -498,13 +545,9 @@ async function handle(request: Request): Promise<unknown> {
       return { ok: true, job: await loadPostsJob() };
     case "posts-cancel":
       return { ok: true, job: await cancelPosts() };
-    case "clear": {
-      const job = await loadJob();
-      if (job?.state === "running") return { ok: true };
-      if (job?.state === "done" && job.messagesFrom) await chrome.storage.local.set({ messagesFrom: job.messagesFrom });
-      await clearCollected();
+    case "clear":
+      await clearAfterCollect();
       return { ok: true };
-    }
     case "outbox-start":
       await startOutbox(request.kind === "invite" ? "invite" : "message", request.items);
       return outboxStatus();
@@ -528,7 +571,7 @@ function respond(request: Request, sendResponse: (r: unknown) => void): true {
 }
 
 chrome.runtime.onMessageExternal.addListener((request: Request, sender, sendResponse) => {
-  if (!sender.origin || !__TOOL_ORIGINS__.includes(sender.origin) || !fromTool(sender.url)) {
+  if (sender.frameId || !sender.origin || !__TOOL_ORIGINS__.includes(sender.origin) || !fromTool(sender.url)) {
     sendResponse({ ok: false, error: "This page is not allowed to use the extension" } satisfies ErrorResponse);
     return false;
   }
@@ -547,13 +590,13 @@ function isBridged(message: unknown): message is BridgedRequest {
 chrome.runtime.onMessage.addListener((message: Request | BridgedRequest, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
   if (isBridged(message)) {
-    if (!sender.tab || !fromTool(sender.url)) {
+    if (sender.frameId || !sender.tab || !fromTool(sender.url)) {
       sendResponse({ ok: false, error: "This page is not allowed to use the extension" } satisfies ErrorResponse);
       return false;
     }
     return respond(message.request, sendResponse);
   }
-  if (message.type !== "status" && message.type !== "cancel" && message.type !== "posts-status") return false;
+  if (message.type !== "status" && message.type !== "cancel" && message.type !== "posts-status" && message.type !== "posts-cancel") return false;
   return respond(message, sendResponse);
 });
 

@@ -125,7 +125,7 @@ function statusLine(job: PostsJob): HTMLElement {
   return h("div", { class: job.state === "error" ? "job error-text" : "job" },
     h("strong", {}, `${STATE_TEXT[job.state]}: `, counts),
     job.error ? h("p", { class: "small" }, arabicError(job.error)) : null,
-    job.notes.length ? h("p", { class: "muted small" }, job.notes.join(" ")) : null,
+    job.notes.length ? h("p", { class: "muted small" }, job.notes.map(arabicError).join(" ")) : null,
   );
 }
 

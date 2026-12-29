@@ -447,6 +447,7 @@ input.short { inline-size: 8rem; }
 .inbox-layout { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); gap: var(--space-6); align-items: start; }
 .conv-pane { display: grid; gap: var(--space-4); padding: var(--space-5); min-inline-size: 0; }
 .conv-pane .search-box { flex: none; }
+.conv-pane .presets { flex-wrap: wrap; overflow: visible; }
 .conv-tools { justify-content: space-between; }
 .conv-tools p { margin: 0; }
 .conv-list { list-style: none; margin: 0 calc(-1 * var(--space-3)); padding: 0; display: grid; gap: var(--space-0); max-block-size: calc(100dvh - 21rem); min-block-size: 18rem; overflow-y: auto; scrollbar-width: thin; }
@@ -502,7 +503,7 @@ button.inbox-name:hover { text-decoration: underline; }
   .chat-actions { justify-content: flex-start; }
   .chat-analysis { margin-inline: var(--space-4); }
   .chat-status { padding-inline: var(--space-5); }
-  .chat-body { padding-inline: var(--space-4); max-block-size: none; min-block-size: 0; overflow: visible; }
+  .chat-body { padding-inline: var(--space-4); max-block-size: 70dvh; min-block-size: 0; overscroll-behavior: contain; }
   .conv-list { max-block-size: none; overflow: visible; }
   .bubble { max-inline-size: 88%; }
 }
@@ -1022,10 +1023,11 @@ button.route-stop:hover:not(:disabled) { background: var(--surface); border-colo
   .route-label { position: static; margin-inline-start: var(--space-4); }
 }
 
-.person-text [dir="auto"], .task-text [dir="auto"] { text-align: match-parent; }
+.person-text, .task-text { justify-items: start; }
 @media (pointer: coarse) {
   #app :is(input:not([type="checkbox"]), select, textarea) { font-size: 16px; }
   #app input[type="checkbox"] { inline-size: 1.5rem; block-size: 1.5rem; }
-  .about a, .check, .sort, button.link, .chip-x, summary, a.small { min-block-size: 24px; }
+  .check, .sort, button.link, .chip-x, summary, a.small { min-block-size: 24px; }
   button.link, .chip-x { min-inline-size: 24px; }
+  .facts a { display: inline-block; min-block-size: 24px; }
 }

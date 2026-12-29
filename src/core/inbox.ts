@@ -1,5 +1,5 @@
 import { conversationKey } from "./dataset";
-import { threadUrl } from "./links";
+import { conversationUrl } from "./links";
 import { asRecord, asString } from "./profile";
 import { personKey } from "./text";
 import type { Party, StoredMessage } from "./types";
@@ -42,7 +42,6 @@ export interface Conversation {
   status: Exclude<ConversationStatus, "done">;
   pending: number;
   thread: string;
-  search: string;
 }
 
 export function partyKey(p: Party): string {
@@ -52,6 +51,15 @@ export function partyKey(p: Party): string {
 function counterpartOf(m: StoredMessage): Party[] {
   const parties = m.outgoing ? m.to : [m.from];
   return parties.filter((p) => p.slug || p.name);
+}
+
+function mergeNamesakes(people: Party[]): Party[] {
+  const linked = new Map<string, number>();
+  for (const p of people) {
+    const key = p.slug ? personKey(p.name) : "";
+    if (key) linked.set(key, (linked.get(key) ?? 0) + 1);
+  }
+  return people.filter((p) => p.slug || linked.get(personKey(p.name)) !== 1);
 }
 
 function threadKey(m: StoredMessage): string {
@@ -91,7 +99,7 @@ function silentMembers(m: StoredMessage, own: Set<string>): Party[] {
 
 function conversationOf(key: string, list: StoredMessage[], own: Set<string>): Conversation {
   list.sort(byTime);
-  const thread = threadUrl(list);
+  const thread = conversationUrl(list[0]!.conversationId);
   const items: InboxItem[] = new Array<InboxItem>(list.length);
   const people = new Map<string, Party>();
   let laterIn = false;
@@ -112,7 +120,7 @@ function conversationOf(key: string, list: StoredMessage[], own: Set<string>): C
     else laterIn = true;
   }
   const last = list[list.length - 1]!;
-  const party = [...people.values()];
+  const party = mergeNamesakes([...people.values()]);
   return {
     key,
     items,
@@ -121,7 +129,6 @@ function conversationOf(key: string, list: StoredMessage[], own: Set<string>): C
     status: last.outgoing ? "awaiting_them" : "awaiting_me",
     pending,
     thread,
-    search: `${party.map((p) => p.name).join(" ")} ${list.map((m) => m.content).join(" ")}`.toLowerCase(),
   };
 }
 

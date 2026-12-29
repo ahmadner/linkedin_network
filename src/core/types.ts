@@ -257,6 +257,7 @@ export interface Contact extends MessageSet {
   companyRaw: string;
   companies: string[];
   companyKeys: string[];
+  companyAliases: string[];
   headlineCompany: string;
   companyKey: string;
   industry: string;
@@ -286,6 +287,7 @@ export interface Contact extends MessageSet {
   archetypeLabel: string;
   score: number;
   bucket: Bucket;
+  fitBucket: Bucket;
   scoreBreakdown: string;
   tracking: Tracking;
   ai: AiMessage | null;
@@ -295,6 +297,7 @@ export interface Contact extends MessageSet {
 export interface CompanyRow {
   key: string;
   name: string;
+  aliases: string[];
   industry: string;
   count: number;
   bestScore: number;

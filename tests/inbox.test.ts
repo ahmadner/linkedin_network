@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { activeOverride, buildConversations, conversations, manualDirections, sanitizeInbox, statusOf } from "../src/core/inbox";
+import { conversationMatches, searchTerms } from "../src/core/search";
 import type { Party, StoredMessage } from "../src/core/types";
 
 const me: Party = { name: "Me", slug: "me" };
@@ -59,11 +60,27 @@ describe("conversations", () => {
     expect(group?.people).toEqual([omar, lina]);
   });
 
-  it("searches names and every message in lower case", () => {
+  it("knows a group from its member list when only one person wrote", () => {
+    const hello: StoredMessage = { ...msg("g1", "2-abc", "2026-11-02T10:00:00Z", false, [lina]), to: [me, omar] };
+    const list = buildConversations([msg("o", "c9", "2026-11-01T10:00:00Z", true, [sara]), hello]);
+    expect(list[0]?.people).toEqual([lina, omar]);
+    expect(list[0]?.items[0]?.counterpart).toEqual([lina]);
+    expect(list[0]?.thread).toBe("https://www.linkedin.com/messaging/thread/2-abc/");
+  });
+
+  it("counts a person once when only some messages carry the profile link", () => {
+    const [conv] = buildConversations([
+      msg("a", "c1", "2026-11-01T10:00:00Z", false, [lina]),
+      msg("b", "c1", "2026-11-02T10:00:00Z", false, [{ name: "Lina Haddad", slug: "" }]),
+    ]);
+    expect(conv?.people).toEqual([lina]);
+  });
+
+  it("searches names and messages, but never mixes words of different messages", () => {
     const [conv] = buildConversations(messages.filter((m) => m.conversationId === "c1"));
-    expect(conv?.search).toContain("lina haddad");
-    expect(conv?.search).toContain("text 1");
-    expect(conv?.search).toContain("text 3");
+    const found = (query: string): boolean => conversationMatches(conv!, searchTerms(query));
+    expect(["LINA haddad", "text 1", "Text 3", "lina 2", ""].map(found)).toEqual([true, true, true, true, true]);
+    expect(["omar", "1 3"].map(found)).toEqual([false, false]);
   });
 
   it("reuses the result for the same message list", () => {
@@ -81,6 +98,11 @@ describe("manual conversation status", () => {
     const later = buildConversations([...messages, msg("8", "c1", "2026-11-08T10:00:00Z", false, [lina])]).find((c) => c.key === lina1!.key)!;
     expect(activeOverride(later, overrides)).toBeNull();
     expect(statusOf(later, overrides)).toBe("awaiting_me");
+  });
+
+  it("keeps the manual status when an export rewrites the same message time", () => {
+    const overrides = { [lina1!.key]: { status: "done" as const, at: "2026-11-03T10:00:00.123Z" } };
+    expect(statusOf(lina1!, overrides)).toBe("done");
   });
 
   it("maps active overrides of one-to-one chats to a contact direction", () => {
