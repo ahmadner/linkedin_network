@@ -1,5 +1,5 @@
 import { contactSlugs, conversationIndex, PersonIndex, type ConversationIndex } from "./conversations";
-import { daysBetween } from "./dates";
+import { daysBetween, localDay } from "./dates";
 import { slugOf } from "./text";
 import type { Contact, ContactHistory, Dataset, HistoryEvent, LogEntry, OutreachMode, StoredInvitation, StoredMessage, Tracking } from "./types";
 
@@ -25,12 +25,13 @@ function pushUnique(list: string[], value: string): void {
   if (value && !list.includes(value)) list.push(value);
 }
 
-function noteDates(h: ContactHistory, at: string | null, outgoing: boolean): void {
-  if (!at) return;
-  if (!h.firstContact || at < h.firstContact) h.firstContact = at;
-  if (!h.lastContact || at >= h.lastContact) {
-    h.lastContact = at;
-    h.lastDirection = outgoing ? "me -> them" : "them -> me";
+function noteDates(h: ContactHistory, e: AppliedEvent): void {
+  if (!e.at) return;
+  if (!h.firstContact || e.at < h.firstContact) h.firstContact = e.at;
+  if (!h.lastContact || e.at >= h.lastContact) {
+    h.lastContact = e.at;
+    if (e.outgoing) h.lastDirection = "me -> them";
+    else if (e.kind !== "invitation") h.lastDirection = "them -> me";
   }
 }
 
@@ -42,13 +43,19 @@ function apply(h: ContactHistory, e: AppliedEvent): void {
     else h.invitationReceived = true;
   } else if (e.outgoing) h.sentByMe += 1;
   else h.received += 1;
-  noteDates(h, e.at, e.outgoing);
+  noteDates(h, e);
   pushUnique(h.channels, e.channel);
   pushUnique(h.sources, e.source);
 }
 
 export function awaitingMe(c: Pick<Contact, "history" | "tracking">): boolean {
   return c.history.lastDirection === "them -> me" && c.tracking.status !== "Closed - no fit";
+}
+
+export const FOLLOW_UP_AFTER_DAYS = 7;
+
+export function awaitingThem(c: Pick<Contact, "history" | "tracking" | "mode">): boolean {
+  return c.mode === "nudge" && c.history.lastDirection !== "them -> me" && c.history.lastDirection !== "done" && c.tracking.status !== "Closed - no fit";
 }
 
 export const SENT_STATUSES = new Set(["Note sent", "Message sent", "Follow-up sent", "Replied", "Meeting booked", "Referred"]);
@@ -114,7 +121,7 @@ export function hasMessageData(dataset: Dataset): boolean {
 
 function messageEvent(m: StoredMessage): AppliedEvent {
   return {
-    at: m.at.slice(0, 10) || null,
+    at: localDay(m.at) || null,
     outgoing: m.outgoing,
     kind: "message",
     source: m.origin === "linkedin" ? "LinkedIn sync" : "messages.csv",
@@ -124,7 +131,7 @@ function messageEvent(m: StoredMessage): AppliedEvent {
 
 function invitationEvent(i: StoredInvitation): AppliedEvent {
   return {
-    at: i.at.slice(0, 10) || null,
+    at: localDay(i.at) || null,
     outgoing: i.outgoing,
     kind: "invitation",
     source: i.origin === "linkedin" ? "LinkedIn sync" : "Invitations.csv",
@@ -143,8 +150,8 @@ export function outreachMode(h: ContactHistory, today: string, messageData: bool
   const whenAr = days === null ? "تاريخ مش معروف" : `قبل ${days} يوم`;
 
   if (h.sentByMe > 0 && h.received === 0) {
-    if (days !== null && days < 30) {
-      return { mode: "nudge", advice: `You wrote ${when} and got no reply - do not write again yet, wait at least a month`, adviceAr: `بعتتله ${whenAr} وما رد. لا تبعت هلأ، استنى شهر على الأقل.` };
+    if (days !== null && days < FOLLOW_UP_AFTER_DAYS) {
+      return { mode: "nudge", advice: `You wrote ${when} and got no reply - do not write again yet, wait at least a week`, adviceAr: `بعتتله ${whenAr} وما رد. لا تبعت هلأ، استنى أسبوع على الأقل.` };
     }
     return { mode: "nudge", advice: `You wrote ${when} and never got a reply - one short nudge only, do not repeat the pitch`, adviceAr: `بعتتله ${whenAr} وما رد أبدًا. ابعت تذكير قصير وحدة بس، بدون ما تعيد العرض.` };
   }

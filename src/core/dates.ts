@@ -56,9 +56,34 @@ export function parseDate(value: string, dayFirst = true): string | null {
   return null;
 }
 
+const pad = (n: number): string => String(n).padStart(2, "0");
+
+function dayOf(d: Date): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function todayIso(): string {
-  const now = new Date();
-  return iso(now.getFullYear(), now.getMonth() + 1, now.getDate()) ?? now.toISOString().slice(0, 10);
+  return dayOf(new Date());
+}
+
+function instant(at: string): Date | null {
+  if (at.length <= 10) return null;
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export function localDay(at: string): string {
+  const d = instant(at);
+  return d ? dayOf(d) : at.slice(0, 10);
+}
+
+export function localDateTime(at: string): string {
+  const d = instant(at);
+  return d ? `${dayOf(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}` : at.slice(0, 16).replace("T", " ");
+}
+
+export function shiftDay(day: string, days: number): string {
+  return new Date(Date.parse(day) + days * DAY_MS).toISOString().slice(0, 10);
 }
 
 export function daysBetween(from: string, to: string): number {

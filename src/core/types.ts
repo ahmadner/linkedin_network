@@ -285,6 +285,7 @@ export interface Contact extends MessageSet {
   archetypeLabel: string;
   score: number;
   bucket: Bucket;
+  fitBucket: Bucket;
   scoreBreakdown: string;
   tracking: Tracking;
   ai: AiMessage | null;
