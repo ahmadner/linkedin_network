@@ -157,7 +157,7 @@ function tagEditor(ctx: Ctx, c: Contact): HTMLElement {
 }
 
 function conversationOf(ctx: Ctx, c: Contact): StoredMessage[] {
-  return conversationIndex(ctx.store.state.dataset.messages).of(c);
+  return conversationIndex(ctx.store.state.dataset).of(c);
 }
 
 function section(title: string, ...children: Array<Node | string | null | false>): HTMLElement {

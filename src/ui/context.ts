@@ -73,7 +73,7 @@ export function avatar(ctx: Ctx, c: Pick<Contact, "slug" | "fullName">, size: "s
 }
 
 export function linkedinLinks(ctx: Ctx, c: Pick<Contact, "slug" | "fullName" | "profileUrl">, compact = false): HTMLElement | null {
-  const thread = threadUrl(conversationIndex(ctx.store.state.dataset.messages).of(c));
+  const thread = threadUrl(conversationIndex(ctx.store.state.dataset).of(c));
   const profile = profileLink(c.profileUrl);
   if (!thread && !profile) return null;
   const link = (href: string, label: string): HTMLElement => {

@@ -38,7 +38,7 @@ const FREELANCE_MARKERS = new Set([
 ]);
 
 const EMAIL_RE = /^[^@\s]+@(?:[^@\s.]+\.)+[A-Za-z]{2,}$/;
-const PROFILE_RE = /linkedin\.com\/(?:in|pub)\/([A-Za-z0-9\-._%]+)/i;
+const PROFILE_RE = /linkedin\.com\/(?:in|pub)\/([^/?#\s"'<>]+)/i;
 const TITLE_SPLIT_RE = /\s*(?:\||•|·|∙|●|–{2,}|\/\/|؍)\s*/;
 const AT_SPLIT_RE = /\s+(?:at|@|في|عند|لدى)\s+/;
 
@@ -100,7 +100,7 @@ export function cleanPersonName(first: string, last: string): CleanName {
 }
 
 export function personKey(name: string): string {
-  return nameKey(cleanNamePart(name));
+  return cleanNamePart(name).normalize("NFKD").toLowerCase().replace(/[^\p{L}]/gu, "");
 }
 
 export function cleanPosition(position: string): { clean: string; primary: string } {
@@ -150,12 +150,22 @@ export function cleanEmail(email: string): { email: string; valid: boolean } {
   return { email: e, valid: EMAIL_RE.test(e) };
 }
 
-const MEMBER_ID_SLUG = /^ACoA[A-Za-z0-9_-]{10,}$/;
+const MEMBER_ID_SLUG = /^acoa[a-z0-9_-]{10,}$/i;
+const PLAIN_SLUG = /^[a-z0-9\-._]+$/i;
+
+export function canonicalSlug(slug: string): string {
+  const raw = (slug || "").trim();
+  if (!raw || MEMBER_ID_SLUG.test(raw)) return "";
+  if (PLAIN_SLUG.test(raw)) return raw.toLowerCase();
+  try {
+    return encodeURIComponent(decodeURIComponent(raw).normalize("NFC").toLowerCase()).toLowerCase();
+  } catch {
+    return raw.toLowerCase();
+  }
+}
 
 export function slugOf(url: string): string {
-  const m = PROFILE_RE.exec(url || "");
-  const slug = m?.[1]?.replace(/\/+$/, "") ?? "";
-  return slug && !MEMBER_ID_SLUG.test(slug) ? slug.toLowerCase() : "";
+  return canonicalSlug(PROFILE_RE.exec(url || "")?.[1] ?? "");
 }
 
 export function cleanProfileUrl(url: string): { url: string; slug: string } {

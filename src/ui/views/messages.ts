@@ -144,7 +144,7 @@ function conversationRow(ctx: Ctx, conv: Conversation, rerender: () => void): HT
 
 function analysisTarget(ctx: Ctx, conv: Conversation, find: Finder): AnalysisTarget {
   const contact = conv.people.length === 1 ? find(conv.people[0]!) ?? null : null;
-  if (contact) return { key: contact.id, partner: contact, contact, history: conversationIndex(ctx.store.state.dataset.messages).of(contact) };
+  if (contact) return { key: contact.id, partner: contact, contact, history: conversationIndex(ctx.store.state.dataset).of(contact) };
   const names = conv.people.map(nameOf);
   return {
     key: `conversation:${conv.key}`.slice(0, 300),

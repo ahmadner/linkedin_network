@@ -1,6 +1,7 @@
+import { contactSlugs, conversationIndex, PersonIndex, type ConversationIndex } from "./conversations";
 import { daysBetween } from "./dates";
-import { personKey, slugOf } from "./text";
-import type { Contact, ContactHistory, Dataset, HistoryEvent, LogEntry, OutreachMode, Party, Tracking } from "./types";
+import { slugOf } from "./text";
+import type { Contact, ContactHistory, Dataset, HistoryEvent, LogEntry, OutreachMode, StoredInvitation, StoredMessage, Tracking } from "./types";
 
 export function emptyHistory(): ContactHistory {
   return {
@@ -33,7 +34,9 @@ function noteDates(h: ContactHistory, at: string | null, outgoing: boolean): voi
   }
 }
 
-function apply(h: ContactHistory, e: HistoryEvent): void {
+type AppliedEvent = Omit<HistoryEvent, "slug" | "name">;
+
+function apply(h: ContactHistory, e: AppliedEvent): void {
   if (e.kind === "invitation") {
     if (e.outgoing) h.invitationSent = true;
     else h.invitationReceived = true;
@@ -55,7 +58,7 @@ export function trackingEvents(slug: string, name: string, t: Tracking): History
   const events: HistoryEvent[] = [];
   const at = /^\d{4}-\d{2}-\d{2}$/.test(t.dateSent) ? t.dateSent : null;
   const base = { slug, name, source: "tool tracking", channel: "Tracked in tool" };
-  if (SENT_STATUSES.has(t.status) && at) events.push({ ...base, at, outgoing: true, kind: "log" });
+  if (SENT_STATUSES.has(t.status)) events.push({ ...base, at, outgoing: true, kind: "log" });
   if (t.replied === "Yes" || REPLIED_STATUSES.has(t.status)) {
     events.push({ ...base, at: null, outgoing: false, kind: "log" });
   }
@@ -77,29 +80,31 @@ export function logEvents(entries: LogEntry[]): HistoryEvent[] {
 }
 
 export class HistoryIndex {
-  private readonly bySlug = new Map<string, ContactHistory>();
-  private readonly byName = new Map<string, ContactHistory>();
+  private readonly conversations: ConversationIndex;
+  private readonly invitations: PersonIndex<StoredInvitation>;
+  private readonly events: PersonIndex<HistoryEvent>;
 
-  constructor(events: Iterable<HistoryEvent>) {
-    for (const e of events) apply(this.bucket(e.slug, e.name), e);
-  }
-
-  private bucket(slug: string, name: string): ContactHistory {
-    const s = slug.toLowerCase();
-    const k = personKey(name);
-    const h = (s && this.bySlug.get(s)) || (k && this.byName.get(k)) || emptyHistory();
-    if (s) this.bySlug.set(s, h);
-    if (k) this.byName.set(k, h);
-    return h;
+  constructor(dataset: Dataset, events: HistoryEvent[]) {
+    const known = contactSlugs(dataset);
+    this.conversations = conversationIndex(dataset);
+    this.invitations = new PersonIndex(known);
+    this.events = new PersonIndex(known);
+    for (const i of dataset.invitations) this.invitations.add(i.counterpart, i);
+    for (const e of events) this.events.add(e, e);
   }
 
   lookup(slug: string, fullName: string): { history: ContactHistory; matchedBy: string } {
-    const bySlug = slug ? this.bySlug.get(slug.toLowerCase()) : undefined;
-    if (bySlug) return { history: bySlug, matchedBy: "profile URL" };
-    const key = personKey(fullName);
-    const byName = key ? this.byName.get(key) : undefined;
-    if (byName) return { history: byName, matchedBy: "name match" };
-    return { history: emptyHistory(), matchedBy: "" };
+    const who = { slug, fullName };
+    const invitations = this.invitations.find(who);
+    const messages = this.conversations.find(who);
+    const events = this.events.find(who);
+    const history = emptyHistory();
+    for (const i of invitations.items) apply(history, invitationEvent(i));
+    for (const m of messages.items) apply(history, messageEvent(m));
+    for (const e of events.items) apply(history, e);
+    if (history.sentByMe === 0 && invitations.items.some((i) => i.outgoing && i.note.trim())) history.sentByMe = 1;
+    const matches = [invitations.matchedBy, messages.matchedBy, events.matchedBy];
+    return { history, matchedBy: matches.includes("profile URL") ? "profile URL" : matches.includes("name match") ? "name match" : "" };
   }
 }
 
@@ -107,35 +112,24 @@ export function hasMessageData(dataset: Dataset): boolean {
   return dataset.messages.length > 0 || dataset.importMeta.filesFound.includes("messages.csv");
 }
 
-export function* datasetEvents(dataset: Dataset): Generator<HistoryEvent> {
-  const ownerSlug = dataset.owner.slug;
-  const isOwner = (p: Party): boolean => (ownerSlug !== "" && p.slug === ownerSlug) || (p.slug === "" && personKey(p.name) === personKey(dataset.owner.name));
-  for (const m of dataset.messages) {
-    const counterparts = (m.outgoing ? m.to : [m.from]).filter((p) => !isOwner(p));
-    const single = counterparts.length === 1;
-    for (const p of counterparts) {
-      yield {
-        slug: p.slug,
-        name: single ? p.name : p.slug ? "" : p.name,
-        at: m.at.slice(0, 10) || null,
-        outgoing: m.outgoing,
-        kind: "message",
-        source: m.origin === "linkedin" ? "LinkedIn sync" : "messages.csv",
-        channel: "LinkedIn DM",
-      };
-    }
-  }
-  for (const inv of dataset.invitations) {
-    yield {
-      slug: inv.counterpart.slug,
-      name: inv.counterpart.name,
-      at: inv.at.slice(0, 10) || null,
-      outgoing: inv.outgoing,
-      kind: "invitation",
-      source: inv.origin === "linkedin" ? "LinkedIn sync" : "Invitations.csv",
-      channel: "Invitation",
-    };
-  }
+function messageEvent(m: StoredMessage): AppliedEvent {
+  return {
+    at: m.at.slice(0, 10) || null,
+    outgoing: m.outgoing,
+    kind: "message",
+    source: m.origin === "linkedin" ? "LinkedIn sync" : "messages.csv",
+    channel: "LinkedIn DM",
+  };
+}
+
+function invitationEvent(i: StoredInvitation): AppliedEvent {
+  return {
+    at: i.at.slice(0, 10) || null,
+    outgoing: i.outgoing,
+    kind: "invitation",
+    source: i.origin === "linkedin" ? "LinkedIn sync" : "Invitations.csv",
+    channel: "Invitation",
+  };
 }
 
 export function outreachMode(h: ContactHistory, today: string, messageData: boolean): { mode: OutreachMode; advice: string; adviceAr: string } {

@@ -95,7 +95,7 @@ function buildModel(ctx: Ctx): Model {
   const state = ctx.store.state;
   const { contacts, companies } = ctx.store.analysis;
   const today = todayIso();
-  const index = conversationIndex(state.dataset.messages);
+  const index = conversationIndex(state.dataset);
   const history = (c: Pick<Contact, "slug" | "fullName">): StoredMessage[] => index.of(c);
   const byId = new Map(contacts.map((c) => [c.id, c]));
   const tracked = Object.values(state.opportunities).map((record) => {
