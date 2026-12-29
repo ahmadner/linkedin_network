@@ -1,7 +1,7 @@
 import type { CollectedConnection, CollectedMessage, CollectedPost, JobStatus, PostsJob } from "./protocol";
 
 const DB_NAME = "linkedin-network-sync";
-const STORES = { connections: "connections", messages: "messages", posts: "posts", meta: "meta" } as const;
+const STORES = { connections: "connections", messages: "messages", posts: "posts", people: "people", meta: "meta" } as const;
 type Part = "connections" | "messages" | "posts";
 type StoreName = (typeof STORES)[keyof typeof STORES];
 
@@ -9,15 +9,21 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 
 function db(): Promise<IDBDatabase> {
   dbPromise ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 2);
+    const request = indexedDB.open(DB_NAME, 3);
     request.onupgradeneeded = () => {
       const d = request.result;
       if (!d.objectStoreNames.contains(STORES.connections)) d.createObjectStore(STORES.connections, { keyPath: "slug" });
       if (!d.objectStoreNames.contains(STORES.messages)) d.createObjectStore(STORES.messages, { keyPath: "id" });
       if (!d.objectStoreNames.contains(STORES.posts)) d.createObjectStore(STORES.posts, { keyPath: "id" });
+      if (!d.objectStoreNames.contains(STORES.people)) d.createObjectStore(STORES.people, { keyPath: "memberId" });
       if (!d.objectStoreNames.contains(STORES.meta)) d.createObjectStore(STORES.meta);
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      request.result.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(request.result);
+    };
     request.onerror = () => {
       dbPromise = null;
       reject(request.error ?? new Error("IndexedDB unavailable"));
@@ -36,10 +42,23 @@ async function tx<T>(store: StoreName, mode: IDBTransactionMode, action: (s: IDB
   });
 }
 
-export function putConnections(items: CollectedConnection[]): Promise<unknown> {
-  return tx(STORES.connections, "readwrite", (s) => {
+interface KnownPerson {
+  memberId: string;
+  slug: string;
+}
+
+export async function putConnections(items: CollectedConnection[]): Promise<void> {
+  await tx(STORES.connections, "readwrite", (s) => {
     for (const item of items) s.put(item);
   });
+  await tx(STORES.people, "readwrite", (s) => {
+    for (const { memberId, slug } of items) if (memberId) s.put({ memberId, slug } satisfies KnownPerson);
+  });
+}
+
+export async function knownSlugs(): Promise<Map<string, string>> {
+  const people = (await tx(STORES.people, "readonly", (s) => s.getAll() as IDBRequest<KnownPerson[]>)) ?? [];
+  return new Map(people.map((p) => [p.memberId, p.slug]));
 }
 
 export function putMessages(items: CollectedMessage[]): Promise<unknown> {

@@ -161,7 +161,7 @@ function showProgress(job: JobStatus): void {
 }
 
 async function settleJob(ctx: Ctx, job: JobStatus | null): Promise<void> {
-  if (job?.state === "done") await finishSync(ctx, job);
+  if (job?.state === "done" && !job.collected) await finishSync(ctx, job);
   if (job?.state !== "error") return;
   if (isAuto(job)) linkedinSync.autoPaused = arabicError(job.error);
   ctx.toast(arabicError(job.error), "error");
@@ -210,7 +210,7 @@ export function detectSync(ctx: Ctx, rerender: () => void): Promise<void> {
     linkedinSync.companies = supportsCompanies(hello);
     linkedinSync.job = hello.job;
     if (hello.job?.state === "running") poll(ctx, rerender);
-    else if (hello.job?.state === "done" && hello.job.finishedAt > ctx.store.state.dataset.sync.lastSyncAt) void finishSync(ctx, hello.job).then(() => repaintWhenIdle(rerender));
+    else if (hello.job?.state === "done" && !hello.job.collected && hello.job.finishedAt > ctx.store.state.dataset.sync.lastSyncAt) void finishSync(ctx, hello.job).then(() => repaintWhenIdle(rerender));
     repaintWhenIdle(rerender);
   });
   return detecting;

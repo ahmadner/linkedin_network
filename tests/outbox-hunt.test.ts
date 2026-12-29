@@ -55,6 +55,7 @@ beforeEach(() => {
       },
       session: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
     },
+    permissions: { contains: async () => true },
     alarms: { create: async () => undefined, clear: async () => true },
     tabs: { query: async () => [{ id: 1, status: "complete", url: "https://www.linkedin.com/feed/" }], remove: async () => undefined },
     scripting: { executeScript },
@@ -74,6 +75,38 @@ describe("send list in the extension", () => {
     await flush();
     expect(posts).toHaveLength(1);
     expect(job().items.map((i) => i.state)).toEqual(["sent", "pending"]);
+  });
+
+  it("refuses the same text to the same person within a week, but sends a new one", async () => {
+    const { startOutbox } = await load();
+    await startOutbox("message", [draft("lina")]);
+    await flush();
+    vi.setSystemTime(START + 10 * MINUTE);
+    await startOutbox("message", [draft("lina")]);
+    await flush();
+    expect(posts).toHaveLength(1);
+    expect(job().items[0]).toMatchObject({ state: "failed", error: "Already sent to this person." });
+    vi.setSystemTime(START + 20 * MINUTE);
+    await startOutbox("message", [{ ...draft("lina"), text: "a different text" }]);
+    await flush();
+    expect(posts).toHaveLength(2);
+  });
+
+  it("treats a server error on the send as unconfirmed", async () => {
+    onPost = () => ({ status: 502, url: "", body: null });
+    const { startOutbox, usage } = await load();
+    await startOutbox("message", [draft("lina")]);
+    await flush();
+    expect(job().items[0]).toMatchObject({ state: "failed", error: expect.stringContaining("did not confirm") });
+    expect((await usage()).message.day).toBe(1);
+  });
+
+  it("stops the list without saying signed out when LinkedIn refuses the send", async () => {
+    onPost = () => ({ status: 403, url: "", body: null });
+    const { startOutbox } = await load();
+    await startOutbox("message", [draft("lina")]);
+    await flush();
+    expect(job()).toMatchObject({ state: "stopped", error: expect.stringContaining("refused this send"), items: [{ state: "pending" }] });
   });
 
   it("accepts one of two lists started at the same moment", async () => {
