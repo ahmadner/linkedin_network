@@ -128,7 +128,7 @@ export type TrackingValues = Record<string, string>;
 
 const TRACKING_KEYS: Record<string, string> = { Status: "status", "Date Sent": "dateSent", "Replied?": "replied", "Next Step": "nextStep", Notes: "notes", Tags: "tags" };
 
-export function parseTrackingRows(header: string[], rows: string[][]): ImportResult<Map<string, TrackingValues>> {
+export function parseTrackingRows(header: string[], rows: string[][], ids: ReadonlyMap<string, string> = new Map()): ImportResult<Map<string, TrackingValues>> {
   const items = new Map<string, TrackingValues>();
   const urlIdx = header.indexOf("LinkedIn Profile");
   if (urlIdx < 0) return { items, issues: [], skipped: 0, error: "ما لقيت عمود \"LinkedIn Profile\" بأول سطر. نزّل القالب وعبّي فيه بدون ما تغيّر العناوين." };
@@ -147,7 +147,8 @@ export function parseTrackingRows(header: string[], rows: string[][]): ImportRes
     }
     if (isExample(url)) return;
     const { slug } = cleanProfileUrl(url);
-    if (!slug) {
+    const id = slug ? `slug:${slug}` : ids.get(url);
+    if (!id) {
       skipped += 1;
       add(row, `الرابط "${url.slice(0, 60)}" مش رابط بروفايل LinkedIn.`);
       return;
@@ -169,11 +170,11 @@ export function parseTrackingRows(header: string[], rows: string[][]): ImportRes
         const date = normalizeDate(raw);
         if (date) values.dateSent = date;
         else add(row, `التاريخ "${raw}" مش بصيغة صحيحة. استعمل ${ISO_DATE}.`);
-      } else values[key] = raw;
+      } else values[key] = key === "tags" ? raw.replace(/،/g, ",") : raw;
     }
     const keys = Object.keys(values);
     if (keys.length === 0 || (keys.length === 1 && values.status === "Not started")) return;
-    items.set(`slug:${slug}`, values);
+    items.set(id, values);
   });
   return { items, issues, skipped, error: "" };
 }

@@ -250,6 +250,7 @@ export interface Contact extends MessageSet {
   greetingName: string;
   profileUrl: string;
   slug: string;
+  photo: string;
   email: string;
   emailValid: boolean;
   companyClean: string;

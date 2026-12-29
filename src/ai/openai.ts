@@ -1,5 +1,9 @@
 const API = "https://api.openai.com/v1";
 const MAX_ATTEMPTS = 4;
+const MAX_WAIT_SECONDS = 60;
+const BILLING_CODES = new Set(["insufficient_quota", "billing_not_active", "billing_hard_limit_reached"]);
+const REFUSED = "OpenAI رفض هالطلب بسبب سياسة المحتوى. عدّل النص أو الوصف وجرّب مرة ثانية.";
+const CUT_OFF = "رد الموديل انقطع قبل ما يخلص. قصّر النص أو جرّب موديل ثاني.";
 
 export const DEFAULT_MODEL = "gpt-4.1-mini";
 
@@ -26,6 +30,7 @@ export function isFatalError(error: unknown): error is OpenAiError {
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException("Aborted", "AbortError"));
     const timer = setTimeout(resolve, ms);
     signal?.addEventListener("abort", () => {
       clearTimeout(timer);
@@ -48,6 +53,8 @@ async function errorFrom(response: Response): Promise<OpenAiError> {
   } catch {
     detail = response.statusText;
   }
+  if (BILLING_CODES.has(code)) code = "insufficient_quota";
+  if (code === "moderation_blocked" || code === "content_policy_violation") return new OpenAiError(REFUSED, response.status, code);
   const hint = response.status === 401 ? "Invalid API key" : response.status === 429 ? "Rate limit or quota exceeded" : `OpenAI error ${response.status}`;
   return new OpenAiError(`${hint}: ${detail}`, response.status, code);
 }
@@ -56,22 +63,31 @@ export async function postJson(key: string, path: string, payload: Record<string
   const body = JSON.stringify(payload);
   for (let attempt = 1; ; attempt += 1) {
     const response = await fetch(`${API}${path}`, { method: "POST", headers: headers(key), body, signal: signal ?? null });
-    if (response.ok) return (await response.json()) as unknown;
+    if (response.ok) {
+      return (await response.json().catch((error: unknown) => {
+        throw error instanceof SyntaxError ? new OpenAiError("The model did not return valid JSON", 502) : error;
+      })) as unknown;
+    }
     const error = await errorFrom(response);
     const retryable = (response.status === 429 && error.code !== "insufficient_quota") || response.status >= 500;
-    if (!retryable || attempt >= MAX_ATTEMPTS) throw error;
     const after = Number(response.headers.get("retry-after"));
+    if (!retryable || attempt >= MAX_ATTEMPTS || after > MAX_WAIT_SECONDS) throw error;
     await sleep(Number.isFinite(after) && after > 0 ? after * 1000 : 1000 * 2 ** attempt, signal);
   }
 }
 
-async function complete(key: string, payload: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
-  const data = (await postJson(key, "/chat/completions", payload, signal)) as { choices?: Array<{ message?: { content?: string } }> };
-  return data.choices?.[0]?.message?.content ?? "";
+interface Choice {
+  finish_reason?: string;
+  message?: { content?: string | null; refusal?: string | null };
+}
+
+async function complete(key: string, payload: Record<string, unknown>, signal?: AbortSignal): Promise<Choice> {
+  const data = (await postJson(key, "/chat/completions", payload, signal)) as { choices?: Choice[] };
+  return data.choices?.[0] ?? {};
 }
 
 async function completeJson(cfg: AiConfig, model: string, system: string, user: string): Promise<unknown> {
-  const content = await complete(cfg.key, {
+  const choice = await complete(cfg.key, {
     model,
     response_format: { type: "json_object" },
     messages: [
@@ -79,8 +95,10 @@ async function completeJson(cfg: AiConfig, model: string, system: string, user: 
       { role: "user", content: user },
     ],
   }, cfg.signal);
+  if (choice.message?.refusal || choice.finish_reason === "content_filter") throw new OpenAiError(REFUSED, 400, "content_filter");
+  if (choice.finish_reason === "length") throw new OpenAiError(CUT_OFF, 502);
   try {
-    return JSON.parse(content) as unknown;
+    return JSON.parse(choice.message?.content ?? "") as unknown;
   } catch {
     throw new OpenAiError("The model did not return valid JSON", 502);
   }

@@ -1,6 +1,6 @@
-import { candidateFrom, findMemberId, inviteRequest, MEMBER_ID, messageRequest, parseMe, profileLookupUrl, VANITY_SLUG, VOYAGER } from "./linkedin";
+import { candidateFrom, Graph, inviteRequest, MEMBER_ID, memberIdOf, messageRequest, parseMe, profileLookupUrl, VOYAGER } from "./linkedin";
 import type { Candidate, OutboxDraft, OutboxItem, OutboxJob, OutboxKind, OutboxLimits, OutboxResponse, OutboxUsage } from "./protocol";
-import { closeTabs, FEED_URL, isFatal, linkedinTab, pageRequest } from "./tab";
+import { closeTabs, FEED_URL, isFatal, linkedinTab, pageRequest, StopError } from "./tab";
 
 export const OUTBOX_ALARM = "lnt-outbox";
 
@@ -15,6 +15,9 @@ const MIN_GAP_MS = 45_000;
 const MAX_GAP_MS = 120_000;
 const MAX_FAILURES_IN_ROW = 3;
 const DAY_MS = 24 * 60 * 60_000;
+const SLUG = /^[a-z0-9\-._%]{2,600}$/;
+const STOPPED = "Stopped by you.";
+const UNCONFIRMED = "LinkedIn did not confirm this send. Check on LinkedIn before sending it again.";
 const SEARCH_URL = "https://www.linkedin.com/search/results/people/";
 
 interface SentEntry {
@@ -23,10 +26,12 @@ interface SentEntry {
 }
 
 let busy = false;
+let starting = false;
 let ownerId = "";
 let stopRequested = false;
 
 const now = (): string => new Date().toISOString();
+const randomGap = (): number => MIN_GAP_MS + Math.random() * (MAX_GAP_MS - MIN_GAP_MS);
 
 async function loadOutbox(): Promise<OutboxJob | null> {
   return ((await chrome.storage.local.get("outbox")).outbox as OutboxJob | undefined) ?? null;
@@ -58,6 +63,11 @@ export async function usage(): Promise<Record<OutboxKind, OutboxUsage>> {
   return { message: of("message"), invite: of("invite") };
 }
 
+async function earliestStart(): Promise<number> {
+  const last = Math.max(0, ...(await sentLog()).map((e) => e.at));
+  return last > 0 ? last + randomGap() : 0;
+}
+
 function capReached(u: OutboxUsage): string {
   if (u.day >= u.limits.day) return `Reached today's safe limit of ${u.limits.day}. The rest stays in the list for tomorrow.`;
   if (u.week >= u.limits.week) return `Reached this week's safe limit of ${u.limits.week}. The rest stays in the list for next week.`;
@@ -73,7 +83,7 @@ function sanitizeDrafts(kind: OutboxKind, drafts: unknown): OutboxItem[] {
     const memberId = typeof d.memberId === "string" && MEMBER_ID.test(d.memberId) ? d.memberId : "";
     const text = typeof d.text === "string" ? d.text.trim() : "";
     const id = memberId || slug;
-    if (!id || (!memberId && !VANITY_SLUG.test(slug)) || seen.has(id)) continue;
+    if (!id || (!memberId && !SLUG.test(slug)) || seen.has(id)) continue;
     if (kind === "message" && !text) continue;
     if (text.length > TEXT_LIMIT[kind]) continue;
     seen.add(id);
@@ -93,15 +103,45 @@ function sanitizeDrafts(kind: OutboxKind, drafts: unknown): OutboxItem[] {
   return out;
 }
 
+async function markSending(job: OutboxJob, item: OutboxItem): Promise<void> {
+  await chrome.storage.local.set({ outboxSending: `${job.id}|${item.key}` });
+}
+
+async function settleInterrupted(job: OutboxJob): Promise<void> {
+  const mark = (await chrome.storage.local.get("outboxSending")).outboxSending as string | undefined;
+  if (!mark) return;
+  const item = job.items.find((i) => i.state === "pending" && mark === `${job.id}|${i.key}`);
+  if (item) {
+    item.state = "failed";
+    item.error = UNCONFIRMED;
+    item.at = now();
+    job.nextAt = Date.now() + randomGap();
+    await recordSent(job.kind);
+    await saveOutbox(job);
+  }
+  await chrome.storage.local.remove("outboxSending");
+}
+
 export async function startOutbox(kind: OutboxKind, drafts: unknown): Promise<OutboxJob> {
+  if (starting) throw new Error("Another send list is still running. Stop it first.");
+  starting = true;
+  try {
+    return await createOutbox(kind, drafts);
+  } finally {
+    starting = false;
+  }
+}
+
+async function createOutbox(kind: OutboxKind, drafts: unknown): Promise<OutboxJob> {
   const current = await loadOutbox();
   if (current?.state === "running") throw new Error("Another send list is still running. Stop it first.");
   const items = sanitizeDrafts(kind, drafts);
   if (items.length === 0) throw new Error("There is nothing valid to send.");
   const cap = capReached((await usage())[kind]);
   if (cap) throw new Error(cap);
-  const job: OutboxJob = { id: crypto.randomUUID(), kind, state: "running", items, startedAt: now(), updatedAt: now(), nextAt: 0, error: "" };
+  const job: OutboxJob = { id: crypto.randomUUID(), kind, state: "running", items, startedAt: now(), updatedAt: now(), nextAt: await earliestStart(), error: "" };
   stopRequested = false;
+  ownerId = "";
   await saveOutbox(job);
   await chrome.alarms.create(OUTBOX_ALARM, { periodInMinutes: 0.5 });
   void processOutbox();
@@ -112,6 +152,7 @@ export async function stopOutbox(): Promise<OutboxJob | null> {
   stopRequested = true;
   const job = await loadOutbox();
   if (job?.state === "running" && !busy) {
+    await settleInterrupted(job);
     job.state = "stopped";
     job.error = "Stopped by you.";
     await saveOutbox(job);
@@ -128,17 +169,44 @@ function trackingId(): string {
   return String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)));
 }
 
+function slugKey(slug: string): string {
+  try {
+    return decodeURIComponent(slug).normalize("NFC").toLowerCase();
+  } catch {
+    return slug.toLowerCase();
+  }
+}
+
+export function recipientId(json: unknown, slug: string): string {
+  const ids = new Set<string>();
+  for (const obj of new Graph(json).all) {
+    const urn = typeof obj.entityUrn === "string" ? obj.entityUrn : "";
+    const id = urn.startsWith("urn:li:fsd_profile:") ? memberIdOf(urn) : "";
+    if (!id) continue;
+    if (typeof obj.publicIdentifier === "string" && slugKey(obj.publicIdentifier) === slugKey(slug)) return id;
+    ids.add(id);
+  }
+  return ids.size === 1 ? [...ids][0]! : "";
+}
+
 async function memberIdFor(tabId: number, item: OutboxItem): Promise<string> {
-  if (item.memberId) return item.memberId;
-  const id = findMemberId(await pageRequest(tabId, profileLookupUrl(item.slug), { retry: false }), item.slug);
-  if (!id) throw new Error("Could not find this person on LinkedIn");
+  const id = item.memberId || recipientId(await pageRequest(tabId, profileLookupUrl(slugKey(item.slug)), { retry: false }), item.slug);
+  if (!id || id === ownerId) throw new Error("Could not find this person on LinkedIn");
   return id;
 }
 
-async function sendOne(tabId: number, ownerId: string, item: OutboxItem): Promise<void> {
+async function sendOne(tabId: number, job: OutboxJob, item: OutboxItem): Promise<void> {
   const recipient = await memberIdFor(tabId, item);
   const request = item.kind === "message" ? messageRequest(ownerId, recipient, item.text, crypto.randomUUID(), trackingId()) : inviteRequest(recipient, item.text);
-  await pageRequest(tabId, request.url, { method: "POST", body: request.body, retry: false });
+  if (stopRequested) throw new StopError(STOPPED);
+  await markSending(job, item);
+  try {
+    await pageRequest(tabId, request.url, { method: "POST", body: request.body, retry: false });
+  } catch (error) {
+    if (isFatal(error) || (error instanceof Error && error.message.startsWith("LinkedIn answered"))) throw error;
+    await recordSent(job.kind);
+    throw new Error(UNCONFIRMED);
+  }
 }
 
 async function finish(job: OutboxJob, state: "done" | "stopped", error = ""): Promise<void> {
@@ -151,46 +219,53 @@ async function finish(job: OutboxJob, state: "done" | "stopped", error = ""): Pr
 
 export async function processOutbox(): Promise<void> {
   if (busy) return;
+  busy = true;
+  try {
+    await sendNext();
+    const job = stopRequested ? await loadOutbox() : null;
+    if (job?.state === "running") await finish(job, "stopped", STOPPED);
+  } finally {
+    busy = false;
+  }
+}
+
+async function sendNext(): Promise<void> {
   const job = await loadOutbox();
   if (!job || job.state !== "running") return;
-  if (stopRequested) return finish(job, "stopped", "Stopped by you.");
-  if (Date.now() < job.nextAt) return;
+  await settleInterrupted(job);
+  if (stopRequested) return;
   const item = job.items.find((i) => i.state === "pending");
   if (!item) return finish(job, "done");
+  if (Date.now() < job.nextAt) return;
   const cap = capReached((await usage())[job.kind]);
   if (cap) return finish(job, "stopped", cap);
 
-  busy = true;
   try {
     const tabId = await linkedinTab(FEED_URL, "outbox");
     ownerId ||= parseMe(await pageRequest(tabId, `${VOYAGER}/me`, { retry: false })).memberId;
     if (!ownerId) throw new Error("Could not read your own LinkedIn profile");
-    if (stopRequested) return await finish(job, "stopped", "Stopped by you.");
-    await sendOne(tabId, ownerId, item);
+    await sendOne(tabId, job, item);
     item.state = "sent";
     item.at = now();
     await recordSent(job.kind);
-    job.nextAt = Date.now() + MIN_GAP_MS + Math.random() * (MAX_GAP_MS - MIN_GAP_MS);
+    if (!job.items.some((i) => i.state === "pending")) return await finish(job, "done");
+    job.nextAt = Date.now() + randomGap();
     await saveOutbox(job);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (isFatal(error)) {
-      await finish(job, "stopped", message);
-      return;
-    }
+    if (isFatal(error)) return await finish(job, "stopped", message);
     item.state = "failed";
     item.error = message;
     item.at = now();
     const index = job.items.indexOf(item);
     const recent = job.items.slice(Math.max(0, index - MAX_FAILURES_IN_ROW + 1), index + 1);
     if (recent.length === MAX_FAILURES_IN_ROW && recent.every((i) => i.state === "failed")) {
-      await finish(job, "stopped", `Stopped after ${MAX_FAILURES_IN_ROW} failed sends in a row: ${message}`);
-      return;
+      return await finish(job, "stopped", `Stopped after ${MAX_FAILURES_IN_ROW} failed sends in a row: ${message}`);
     }
-    job.nextAt = Date.now() + MIN_GAP_MS;
+    job.nextAt = Date.now() + randomGap();
     await saveOutbox(job);
   } finally {
-    busy = false;
+    await chrome.storage.local.remove("outboxSending");
   }
 }
 
@@ -203,11 +278,12 @@ export async function readCandidates(): Promise<{ url: string; candidates: Candi
     func: () => {
       const out: Array<{ id: string; name: string; headline: string; degree: string }> = [];
       const seen = new Set<string>();
+      const read = new Set<Element>();
       for (const a of Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/in/"]'))) {
         const match = /\/in\/([^/?#]+)/.exec(a.href);
         const item = a.closest("li");
-        if (!match?.[1] || !item) continue;
-        const id = decodeURIComponent(match[1]);
+        if (!match?.[1] || !item || read.has(item)) continue;
+        const id = match[1];
         if (seen.has(id)) continue;
         const name = (a.querySelector('span[aria-hidden="true"]')?.textContent ?? a.textContent ?? "").trim();
         if (!name) continue;
@@ -217,6 +293,7 @@ export async function readCandidates(): Promise<{ url: string; candidates: Candi
         const after = lines.findIndex((l) => /\b(1st|2nd|3rd\+?)\b/.test(l));
         const headline = lines.slice(after + 1).find((l) => l !== name && !/^(•|view |connect$|message$|follow$|pending$)/i.test(l) && !/\b(1st|2nd|3rd)\b/.test(l)) ?? "";
         seen.add(id);
+        read.add(item);
         out.push({ id, name, headline, degree });
       }
       return out;

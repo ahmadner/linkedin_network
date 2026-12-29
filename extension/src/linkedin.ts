@@ -73,10 +73,18 @@ export function memberIdOf(...values: unknown[]): string {
   return "";
 }
 
+function decodeSlug(slug: string): string {
+  try {
+    return decodeURIComponent(slug);
+  } catch {
+    return slug;
+  }
+}
+
 export function slugFromUrl(url: string): string {
   const m = /linkedin\.com\/in\/([^/?#]+)/i.exec(url);
   if (!m?.[1]) return "";
-  const slug = decodeURIComponent(m[1]);
+  const slug = decodeSlug(m[1]);
   return MEMBER_ID.test(slug) ? "" : slug.toLowerCase();
 }
 
@@ -272,12 +280,14 @@ export interface QueryIds {
   messages: string;
 }
 
+const NARROWED_LIST = /nextCursor:|category:(?!PRIMARY_INBOX|INBOX)/;
+
 export function findGraphqlUrls(resourceUrls: string[]): QueryIds {
   let conversations = "";
   let messages = "";
   for (const url of resourceUrls) {
     if (!url.includes("voyagerMessagingGraphQL/graphql") || /keywords/i.test(url)) continue;
-    if (/queryId=messengerConversations\.[0-9a-f]+/.test(url) && url.includes("mailboxUrn")) conversations = url;
+    if (/queryId=messengerConversations\.[0-9a-f]+/.test(url) && url.includes("mailboxUrn") && !NARROWED_LIST.test(url)) conversations = url;
     if (/queryId=messengerMessages\.[0-9a-f]+/.test(url) && url.includes("conversationUrn")) messages = url;
   }
   return { conversations, messages };
@@ -395,7 +405,7 @@ export function inviteRequest(recipientId: string, note: string): WriteRequest {
 }
 
 export const MEMBER_ID = /^ACoA[A-Za-z0-9_-]{10,}$/;
-export const VANITY_SLUG = /^[a-z0-9\-._%]{2,100}$/;
+export const VANITY_SLUG = /^[a-z0-9\-._%]{2,600}$/;
 
 export function candidateFrom(raw: { id: string; name: string; headline: string; degree: string }): Candidate | null {
   const id = raw.id.trim();

@@ -1,5 +1,5 @@
 import { asRecord, asString, asStringList } from "./profile";
-import { canonicalSlug, connectionSlug, personKey, splitHeadline } from "./text";
+import { canonicalSlug, connectionSlug, personKey, profileKey, splitHeadline } from "./text";
 import type { Dataset, ExportImport, Party, RawConnection, StoredMessage, SyncState } from "./types";
 
 export interface SyncConnection {
@@ -65,6 +65,10 @@ export function conversationKey(id: string): string {
 function messageKey(m: { id: string; conversationId: string; at: string }): string {
   const conversation = conversationKey(m.conversationId);
   return conversation ? `${conversation}|${m.at.slice(0, 19)}` : `id|${m.id}`;
+}
+
+function sameText(m: { content: string }): string {
+  return m.content.replace(/\s+/g, " ").trim();
 }
 
 function cleanParty(p: Party): Party {
@@ -145,11 +149,15 @@ function sortMessages(list: StoredMessage[]): StoredMessage[] {
 
 export function mergeExport(current: Dataset, imported: ExportImport): Dataset {
   const owner = { ...current.owner };
-  if (!owner.name && imported.owner.name) {
+  const guessed = owner.identityMethod !== "Profile.csv" && owner.identityMethod !== "LinkedIn sync";
+  const corrected = guessed && imported.owner.identityMethod === "Profile.csv";
+  if (imported.owner.name && (!owner.name || corrected)) {
     owner.name = imported.owner.name;
     owner.identityMethod = imported.owner.identityMethod;
   }
-  if (!owner.slug && imported.owner.slug) owner.slug = imported.owner.slug;
+  if (imported.owner.slug && (!owner.slug || corrected)) owner.slug = imported.owner.slug;
+  const keepMessages = !imported.meta.filesFound.includes("messages.csv");
+  const keepInvitations = !imported.meta.filesFound.includes("Invitations.csv");
 
   const knownIds = new Set(imported.messages.map((m) => m.id));
   const knownKeys = new Set(imported.messages.map(messageKey));
@@ -157,8 +165,8 @@ export function mergeExport(current: Dataset, imported: ExportImport): Dataset {
   return repairMessages({
     owner,
     connections: [...current.connections.filter((c) => c.origin !== "export"), ...imported.connections],
-    messages: sortMessages([...current.messages.filter((m) => m.origin !== "export" && !knownIds.has(m.id) && !knownKeys.has(messageKey(m))), ...imported.messages]),
-    invitations: [...current.invitations.filter((i) => i.origin !== "export" && !knownInvites.has(i.id)), ...imported.invitations],
+    messages: sortMessages([...current.messages.filter((m) => keepMessages || (m.origin !== "export" && !knownIds.has(m.id) && !knownKeys.has(messageKey(m)))), ...imported.messages]),
+    invitations: [...current.invitations.filter((i) => keepInvitations || (i.origin !== "export" && !knownInvites.has(i.id))), ...imported.invitations],
     importMeta: imported.meta,
     sync: current.sync,
     photos: current.photos,
@@ -206,13 +214,14 @@ export function mergeSync(current: Dataset, payload: SyncPayload): Dataset {
 
   const photos = { ...current.photos };
   const bySlug = new Map<string, RawConnection>();
-  for (const c of current.connections) if (c.origin === "linkedin") bySlug.set(c.profileUrl, c);
+  for (const c of current.connections) if (c.origin === "linkedin") bySlug.set(profileKey(c.profileUrl) || c.profileUrl, c);
   let newestConnection = current.sync.newestConnectionAt;
   for (const c of payload.connections) {
     const { position, company } = splitHeadline(c.headline);
     const url = `${PROFILE_PREFIX}${c.slug}`;
-    const companies = c.companies ?? bySlug.get(url)?.companies;
-    bySlug.set(url, {
+    const key = profileKey(url);
+    const companies = c.companies ?? bySlug.get(key)?.companies;
+    bySlug.set(key, {
       firstName: c.firstName,
       lastName: c.lastName,
       profileUrl: url,
@@ -226,20 +235,22 @@ export function mergeSync(current: Dataset, payload: SyncPayload): Dataset {
       ...(companies ? { companies } : {}),
     });
     newestConnection = maxIso(newestConnection, c.connectedAt);
-    if (c.photo) photos[c.slug] = c.photo;
+    if (c.photo) photos[c.slug.toLowerCase()] = c.photo;
   }
 
   const ids = new Set(current.messages.map((m) => m.id));
-  const keys = new Set(current.messages.map(messageKey));
+  const exported = new Set(current.messages.filter((m) => m.origin === "export").map(messageKey));
+  const synced = new Set(current.messages.filter((m) => m.origin === "linkedin").map((m) => `${messageKey(m)}|${sameText(m)}`));
   const isOwner = ownerTest(owner);
   const added: StoredMessage[] = [];
   let newestMessage = current.sync.newestMessageAt;
   for (const m of payload.messages) {
     newestMessage = maxIso(newestMessage, m.at);
     const key = messageKey(m);
-    if (ids.has(m.id) || keys.has(key)) continue;
+    const content = `${key}|${sameText(m)}`;
+    if (ids.has(m.id) || exported.has(key) || synced.has(content)) continue;
     ids.add(m.id);
-    keys.add(key);
+    synced.add(content);
     added.push({ ...m, outgoing: isOwner(m.from), origin: "linkedin" });
   }
 
@@ -259,6 +270,10 @@ function party(value: unknown): Party {
   return { name: asString(r.name, 200).trim(), slug: canonicalSlug(asString(r.slug, 600)) };
 }
 
+function memberSlug(id: string, memberId: string): string {
+  return connectionSlug(id.trim().toLowerCase() === memberId.toLowerCase() ? memberId : id);
+}
+
 export const MAX_COMPANIES = 10;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}/;
 
@@ -273,13 +288,13 @@ export function sanitizeSyncPayload(input: unknown): SyncPayload {
       .map((c) => ({
         firstName: asString(c.firstName, 200).trim(),
         lastName: asString(c.lastName, 200).trim(),
-        slug: connectionSlug(asString(c.slug, 600)),
+        slug: memberSlug(asString(c.slug, 600), asString(c.memberId, 600)),
         headline: asString(c.headline, 500).trim(),
         connectedAt: ISO_DAY.test(asString(c.connectedAt)) ? asString(c.connectedAt, 10) : "",
         photo: sanitizePhoto(asString(c.photo, 1000)),
         companies: Array.isArray(c.companies) ? asStringList(c.companies, MAX_COMPANIES) : null,
       }))
-      .filter((c) => SLUG.test(c.slug)),
+      .filter((c) => SLUG.test(c.slug.toLowerCase())),
     messages: list(r.messages)
       .map((m) => asRecord(m))
       .map((m) => ({

@@ -1,6 +1,8 @@
-import type { Candidate } from "../../extension/src/protocol";
+import type { Candidate, OutboxItem } from "../../extension/src/protocol";
+import { localDay } from "./dates";
+import { newTracking } from "./pipeline";
 import { TEMPLATE_IDS, TEMPLATE_LABEL, TemplateBuilder, type TemplateId } from "./templates";
-import type { AiTemplate, Contact, Lang, MessageSet, Profile } from "./types";
+import type { AiTemplate, Contact, Lang, MessageSet, Profile, Tracking } from "./types";
 
 export type MessageSource = "message_ar" | "message_en" | "followup_ar" | "followup_en" | `tpl:${TemplateId}:${Lang}`;
 
@@ -31,6 +33,20 @@ export function messageFor(c: Contact, source: MessageSource, profile: Profile, 
 export function personalize(note: string, name: string): string {
   const first = name.trim().split(/\s+/)[0] ?? "";
   return note.replace(/\{name\}/g, first).replace(/[ \t]+/g, " ").replace(/ ([،,.!؟?])/g, "$1").trim();
+}
+
+const LATER_STATUSES = new Set(["Replied", "Meeting booked", "Referred", "Closed - no fit"]);
+
+export function sentTracking(current: Tracking | undefined, sentAt: string): Tracking | null {
+  const day = localDay(sentAt);
+  const tracking = { ...newTracking(), ...current };
+  if (tracking.dateSent >= day) return null;
+  return { ...tracking, status: LATER_STATUSES.has(tracking.status) ? tracking.status : "Message sent", dateSent: day };
+}
+
+export function unsentDrafts<T extends { key: string; text: string }>(drafts: T[], items: OutboxItem[]): T[] {
+  const sent = new Map(items.filter((i) => i.state === "sent").map((i) => [i.key, i.text]));
+  return drafts.filter((d) => sent.get(d.key) !== d.text.trim());
 }
 
 export function newCandidates(candidates: Candidate[], knownSlugs: Set<string>): Candidate[] {

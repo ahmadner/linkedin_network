@@ -18,9 +18,15 @@ export function normalizeTags(values: string[]): string[] {
 }
 
 export function tagCounts(contacts: Contact[]): Array<[string, number]> {
-  const counts = new Map<string, number>();
-  for (const c of contacts) for (const tag of c.tracking.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
-  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const counts = new Map<string, [string, number]>();
+  for (const c of contacts) {
+    for (const tag of c.tracking.tags) {
+      const entry = counts.get(tag.toLowerCase());
+      if (entry) entry[1] += 1;
+      else counts.set(tag.toLowerCase(), [tag, 1]);
+    }
+  }
+  return [...counts.values()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
 export function hasTag(c: Contact, tag: string): boolean {

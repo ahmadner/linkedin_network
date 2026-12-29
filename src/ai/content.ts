@@ -461,7 +461,7 @@ export async function reviewPost(text: string, profile: Profile, settings: Conte
   const { data } = await chatJson(cfg, REVIEW_SYSTEM, JSON.stringify({ profile: profileBlock(profile, settings, strategy), post: text, length_chars: text.length }));
   const raw = asRecord(data);
   const score = (k: string, max: number): number => Math.min(max, Math.max(0, Math.round(asNumber(raw[k], 0))));
-  return {
+  const result: PostReview = {
     score: score("score", 100),
     hook: score("hook", 10),
     clarity: score("clarity", 10),
@@ -471,6 +471,8 @@ export async function reviewPost(text: string, profile: Profile, settings: Conte
     strengths: asStringList(raw.strengths, 3),
     fixes: asStringList(raw.fixes, 5),
   };
+  if (!result.verdict && result.score === 0 && result.fixes.length === 0) throw new Error("The model returned an empty review");
+  return result;
 }
 
 const CAROUSEL_SYSTEM = [

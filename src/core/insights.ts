@@ -4,15 +4,15 @@ import { awaitingMe, REPLIED_STATUSES, SENT_STATUSES } from "./history";
 import { conversations, partyKey } from "./inbox";
 import type { InboxOverride } from "./inbox";
 import { followUpDue, networkGaps, opportunitySignals, suggestPeople, worthStarting, type Gap, type PersonSuggestion } from "./opportunities";
-import type { Contact, ConversationAnalysis, Dataset, Profile, StoredMessage } from "./types";
+import type { Contact, ConversationAnalysis, Profile, StoredMessage } from "./types";
 
 const HOUR_MS = 3_600_000;
 const WEEKS = 12;
 const MONTHS = 12;
 const WINDOW = 90;
+const ACTIVITY_DAYS = 28;
 const SETTLE_DAYS = 7;
 const FRESH_DAYS = 30;
-const SUMMARY_DAYS = 28;
 const STALE_DATA_DAYS = 7;
 const CONVERTED_STATUSES = new Set(["Meeting booked", "Referred"]);
 
@@ -47,15 +47,15 @@ export interface WeekPoint {
   posts: number;
 }
 
-export interface ActivitySummary {
-  messaged: number;
-  previousMessaged: number;
-  heard: number;
-}
-
 export interface Suggested {
   total: number;
   top: PersonSuggestion[];
+}
+
+export interface Activity {
+  messaged: number;
+  heard: number;
+  previousMessaged: number;
 }
 
 export interface ReplyRate {
@@ -140,7 +140,7 @@ export interface Step {
 
 export interface Insights {
   weeks: WeekPoint[];
-  activity: ActivitySummary;
+  activity: Activity;
   replies: ReplyRate;
   speed: ReplySpeed;
   backlog: Backlog;
@@ -198,10 +198,6 @@ function isTargeted(c: Contact): boolean {
   return c.fitBucket === "A" || c.fitBucket === "B";
 }
 
-export function lastUpdate({ sync, importMeta }: Pick<Dataset, "sync" | "importMeta">): string {
-  return sync.lastSyncAt > importMeta.exportImportedAt ? sync.lastSyncAt : importMeta.exportImportedAt;
-}
-
 export function publishedPosts(posts: Post[], drafts: Draft[]): Array<Pick<Post, "at">> {
   const open = posts.map((p) => localDay(p.at)).filter(Boolean);
   const unsynced = drafts.filter((d) => d.status === "published" && d.publishedAt).filter((d) => {
@@ -211,22 +207,6 @@ export function publishedPosts(posts: Post[], drafts: Draft[]): Array<Pick<Post,
     return match < 0;
   });
   return [...posts, ...unsynced.map((d) => ({ at: d.publishedAt }))];
-}
-
-export function activitySummary(messages: StoredMessage[], today: string, days = SUMMARY_DAYS): ActivitySummary {
-  const start = shiftDay(today, -days);
-  const previousStart = shiftDay(start, -days);
-  const messaged = new Set<string>();
-  const previous = new Set<string>();
-  const heard = new Set<string>();
-  for (const m of messages) {
-    const day = localDay(m.at);
-    const current = inRange(day, start, today);
-    if (!current && !inRange(day, previousStart, start)) continue;
-    if (m.outgoing) for (const p of m.to) (current ? messaged : previous).add(partyKey(p));
-    else if (current) heard.add(partyKey(m.from));
-  }
-  return { messaged: messaged.size, previousMessaged: previous.size, heard: heard.size };
 }
 
 export function weeklyPulse(messages: StoredMessage[], posts: Array<Pick<Post, "at">>, today: string, weeks = WEEKS): WeekPoint[] {
@@ -251,6 +231,22 @@ export function weeklyPulse(messages: StoredMessage[], posts: Array<Pick<Post, "
     if (i !== undefined) points[i]!.posts += 1;
   }
   return points.map((p, i) => ({ ...p, messaged: messaged[i]!.size, heard: heard[i]!.size }));
+}
+
+export function recentActivity(messages: StoredMessage[], today: string, days = ACTIVITY_DAYS): Activity {
+  const from = shiftDay(today, -days);
+  const previousFrom = shiftDay(from, -days);
+  const messaged = new Set<string>();
+  const heard = new Set<string>();
+  const previous = new Set<string>();
+  for (const m of messages) {
+    const day = localDay(m.at);
+    const now = inRange(day, from, today);
+    if (!now && !(m.outgoing && inRange(day, previousFrom, from))) continue;
+    if (!m.outgoing) heard.add(partyKey(m.from));
+    else for (const p of m.to) (now ? messaged : previous).add(partyKey(p));
+  }
+  return { messaged: messaged.size, heard: heard.size, previousMessaged: previous.size };
 }
 
 export function replyRate(messages: StoredMessage[], today: string, days = WINDOW): ReplyRate {
@@ -473,7 +469,7 @@ export function buildInsights(input: InsightInput): Insights {
   };
   const base: Omit<Insights, "steps"> = {
     weeks: weeklyPulse(messages, published, today),
-    activity: activitySummary(messages, today),
+    activity: recentActivity(messages, today),
     replies: replyRate(messages, today),
     speed: replySpeed(messages, today),
     backlog: replyBacklog(contacts),
