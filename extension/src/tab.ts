@@ -2,13 +2,15 @@ export type TabOwner = "sync" | "outbox" | "posts";
 
 export class StopError extends Error {}
 export class AuthError extends Error {}
+export class AccessError extends Error {}
 export class ChallengeError extends Error {}
 export class RateLimitError extends Error {}
 
 export const isFatal = (error: unknown): boolean =>
-  error instanceof StopError || error instanceof AuthError || error instanceof ChallengeError || error instanceof RateLimitError;
+  error instanceof StopError || error instanceof AuthError || error instanceof AccessError || error instanceof ChallengeError || error instanceof RateLimitError;
 
 export const FEED_URL = "https://www.linkedin.com/feed/";
+const LINKEDIN_PAGES = "https://www.linkedin.com/*";
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 const MAX_RETRIES = 3;
@@ -32,6 +34,11 @@ async function waitForTab(tabId: number): Promise<void> {
   }
 }
 
+async function requireAccess(): Promise<void> {
+  if (await chrome.permissions.contains({ origins: [LINKEDIN_PAGES] })) return;
+  throw new AccessError("The extension has no access to linkedin.com. Allow it in the extension settings of this browser, then try again.");
+}
+
 export async function openTab(url: string, owner: TabOwner): Promise<number> {
   const tab = await chrome.tabs.create({ url, active: false });
   if (tab.id === undefined) throw new Error("Could not open a LinkedIn tab");
@@ -42,8 +49,13 @@ export async function openTab(url: string, owner: TabOwner): Promise<number> {
 }
 
 export async function linkedinTab(url: string, owner: TabOwner): Promise<number> {
-  const tabs = await chrome.tabs.query({ url: "https://www.linkedin.com/*" });
-  const existing = tabs.find((t) => t.id !== undefined && t.status === "complete" && (url === FEED_URL || (t.url ?? "").startsWith(url)));
+  await requireAccess();
+  const opened = await chrome.storage.session.get(null);
+  const tabs = await chrome.tabs.query({ url: LINKEDIN_PAGES });
+  const existing = tabs.find((t) =>
+    t.id !== undefined && t.status === "complete" && !t.discarded && !t.frozen
+    && (opened[`${TAB_KEY}${t.id}`] ?? owner) === owner
+    && (url === FEED_URL || (t.url ?? "").startsWith(url)));
   return existing?.id ?? openTab(url, owner);
 }
 
@@ -57,7 +69,7 @@ export async function closeTabs(owner: TabOwner): Promise<void> {
 async function usableTab(tabId: number, owner: TabOwner | undefined): Promise<number> {
   if (!owner) return tabId;
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-  return tab?.url?.startsWith("https://www.linkedin.com/") ? tabId : linkedinTab(FEED_URL, owner);
+  return tab?.url?.startsWith("https://www.linkedin.com/") && !tab.discarded && !tab.frozen ? tabId : linkedinTab(FEED_URL, owner);
 }
 
 interface PageResult {
@@ -139,6 +151,7 @@ export async function pageRequest(tabId: number, url: string, options: RequestOp
       if (method === "GET" && result.body === null) throw new Error(`LinkedIn answered ${result.status} without data for ${url.split("?")[0]}`);
       return result.body;
     }
+    if (result.status === 403 && method === "POST") throw new AccessError("LinkedIn refused this send. Try it by hand on linkedin.com before using the list again.");
     if (result.status === 401 || result.status === 403) throw new AuthError(SIGNED_OUT);
     if ((result.status === 429 || result.status >= 500) && canRetry && attempt < MAX_RETRIES) {
       await pause(30_000 * (attempt + 1), options.stop);

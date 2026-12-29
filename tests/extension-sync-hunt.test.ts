@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findGraphqlUrls, slugFromUrl } from "../extension/src/linkedin";
-import { withUnread } from "../extension/src/options";
+import { nextUnread, resumeWindowMs, withUnread } from "../extension/src/options";
 import type { CollectedConnection, CollectedMessage, JobStatus, SyncOptions, SyncSince } from "../extension/src/protocol";
 
 const db = vi.hoisted(() => ({ connections: new Map<string, unknown>(), messages: new Map<string, unknown>(), job: null as unknown }));
@@ -8,6 +8,7 @@ const db = vi.hoisted(() => ({ connections: new Map<string, unknown>(), messages
 vi.mock("../extension/src/store", () => ({
   putConnections: async (items: CollectedConnection[]) => items.forEach((c) => db.connections.set(c.slug, c)),
   putMessages: async (items: CollectedMessage[]) => items.forEach((m) => db.messages.set(m.id, m)),
+  knownSlugs: async () => new Map([...db.connections.values()].map((c) => [(c as CollectedConnection).memberId, (c as CollectedConnection).slug])),
   allConnections: async () => [...db.connections.values()],
   count: async (part: "connections" | "messages") => db[part].size,
   page: async (part: "connections" | "messages") => [...db[part].values()],
@@ -74,6 +75,7 @@ function fakeChrome(): object {
   const event = (name: string): object => ({ addListener: (fn: Listener) => (listeners[name] = fn) });
   return {
     runtime: { id: "ext", getManifest: () => ({ version: "1" }), getPlatformInfo: async () => ({}), onMessage: event("message"), onMessageExternal: event("external"), onStartup: event("startup"), onInstalled: event("installed") },
+    permissions: { contains: async () => true },
     alarms: { create: async (name: string) => void alarms.add(name), clear: async (name: string) => alarms.delete(name), onAlarm: event("alarm") },
     webRequest: { onBeforeRequest: event("webRequest") },
     storage: { local: area(() => local), session: area(() => session) },
@@ -393,5 +395,77 @@ describe("odd LinkedIn values", () => {
   it("does not crash on a profile link with a broken percent sign", () => {
     expect(slugFromUrl("https://www.linkedin.com/in/100%-lina")).toBe("100%-lina");
     expect(slugFromUrl("https://www.linkedin.com/in/%D8%A3%D8%AD%D9%85%D8%AF")).toBe("أحمد");
+  });
+});
+
+describe("linking and finishing", () => {
+  const lina = "ACoAAB0000000000000000";
+  const linkedList = (url: string): Answer | undefined => {
+    if (url.includes(LIST)) return ok({ data: { q: { elements: url.includes("PRIMARY_INBOX") ? [conversation(1)] : [], metadata: {} } } });
+    if (!url.includes("messengerMessages.c3")) return undefined;
+    return ok({ data: { q: { elements: [{ entityUrn: "m1", deliveredAt: NOW - 1000, sender: { hostIdentityUrn: `urn:li:fsd_profile:${lina}`, participantType: { member: { firstName: { text: "Other" }, profileUrl: `https://www.linkedin.com/in/${lina}` } } }, body: { text: "hi" } }] } } });
+  };
+
+  it("links a message to the person by member id", async () => {
+    respond = linkedList;
+    await sync(FIRST);
+    expect([...db.messages.values()]).toMatchObject([{ from: { name: "Other", slug: "p0" } }]);
+  });
+
+  it("reads everyone once to learn member ids, then only new people", async () => {
+    const pages = (url: string): Answer | undefined => (url.includes("Profile-16") ? ok({ elements: Array.from({ length: Math.max(0, Math.min(40, 100 - startOf(url))) }, (_, i) => ({ ...person(startOf(url) + i), createdAt: NOW - 90 * 24 * HOUR })) }) : undefined);
+    respond = pages;
+    await sync(SINCE, { messages: false });
+    expect(requested("Profile-16").length).toBe(4);
+    requests.length = 0;
+    await sync({ ...SINCE, newestMessageAt: new Date(NOW).toISOString() }, { messages: false });
+    expect(requested("Profile-16").length).toBe(1);
+  });
+
+  it("does not skip people when a page holds deleted accounts", async () => {
+    const gone = { createdAt: NOW, connectedMember: "urn:li:fsd_profile:gone" };
+    respond = (url) => {
+      if (!url.includes("Profile-16")) return undefined;
+      const start = startOf(url);
+      return ok({ elements: start === 0 ? [person(0), gone] : start === 2 ? [gone, gone] : start === 4 ? [person(4)] : [] });
+    };
+    await sync(FIRST, { messages: false });
+    expect([...db.connections.keys()]).toEqual(["p0", "p4"]);
+  });
+
+  it("tries a skipped conversation again in the next sync, then gives up", async () => {
+    let broken = true;
+    respond = (url) => {
+      if (url.includes(LIST)) return ok({ data: { q: { elements: url.includes("PRIMARY_INBOX") ? [conversation(1), conversation(2)] : [], metadata: {} } } });
+      if (!url.includes("messengerMessages.c3")) return undefined;
+      return broken && url.includes("conv2") ? { status: 400, body: {} } : thread(url);
+    };
+    await sync(SINCE);
+    await ask({ type: "clear" });
+    expect(local.unreadThreads).toMatchObject({ threads: [{ urn: "conv2", tries: 1 }] });
+    broken = false;
+    const known = respond;
+    respond = (url) => (url.includes(LIST) ? undefined : known(url));
+    await sync({ ...SINCE, newestMessageAt: new Date(NOW + 6 * HOUR).toISOString() });
+    expect([...db.messages.keys()]).toEqual(["conv2-m"]);
+    await ask({ type: "clear" });
+    expect(local.unreadThreads).toMatchObject({ threads: [] });
+    expect(nextUnread([{ urn: "a", from: 5, tries: 4 }], ["a", "b"], 9)).toEqual([{ urn: "b", from: 9, tries: 1 }]);
+  });
+
+  it("marks a collected job so that a restored backup does not take it again", async () => {
+    await sync(FIRST, { messages: false });
+    await ask({ type: "clear" });
+    expect(job()).toMatchObject({ state: "done", collected: true });
+  });
+
+  it("gives a full first sync days to resume and a quick one half an hour", () => {
+    expect(resumeWindowMs(FIRST)).toBe(72 * HOUR);
+    expect(resumeWindowMs(SINCE)).toBe(HOUR / 2);
+  });
+
+  it("refuses a page that frames the tool", async () => {
+    const answer = await new Promise((resolve) => listeners.external!(...([{ type: "hello" }, { origin: "https://tool.test", url: "https://tool.test/", frameId: 3 }, resolve] as never[])));
+    expect(answer).toMatchObject({ ok: false });
   });
 });
