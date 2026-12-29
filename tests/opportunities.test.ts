@@ -85,6 +85,7 @@ function fake(id: string, patch: Partial<Omit<Contact, "history">> & { history?:
     id, idx: 0, fullName: id, greetingName: id, slug: id, profileUrl: "", companyClean: "Acme Software", companyKey: "", companyKeys: [], companyAliases: [], industry: "Software & IT Services",
     positionPrimary: "", positionClean: "", function: "Engineering & Software", bucket: "B", score: 50, isRecruiter: false, isDecisionMaker: false,
     daysSinceContact: null, connectedDate: null, contactedBefore: false, mode: "cold", archetypeLabel: "",
+    ...(patch.companyKey ? { companyKeys: [patch.companyKey] } : {}),
     ...patch,
     history: { ...emptyHistory(), ...patch.history },
     tracking: { status: "Not started", dateSent: "", replied: "", nextStep: "", notes: "", tags: [] },

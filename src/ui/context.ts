@@ -112,13 +112,26 @@ export function statusBadge(status: string): HTMLElement {
   return badge(STATUS_AR[status] ?? status, STATUS_TONE[status] ?? "");
 }
 
+type Forms = readonly [one: string, two: string, few: string, many: string];
+
+export const HOUR_FORMS: Forms = ["ساعة", "ساعتين", "ساعات", "ساعة"];
+export const DAY_FORMS: Forms = ["يوم", "يومين", "أيام", "يوم"];
+const MONTH_FORMS: Forms = ["شهر", "شهرين", "شهور", "شهر"];
+const YEAR_FORMS: Forms = ["سنة", "سنتين", "سنين", "سنة"];
+
+export function counted(n: number, [one, two, few, many]: Forms): string {
+  if (n === 1) return one;
+  if (n === 2) return two;
+  return `${n} ${n >= 3 && n <= 10 ? few : many}`;
+}
+
 export function ago(days: number | null): string {
   if (days === null) return "—";
   if (days <= 0) return "اليوم";
   if (days === 1) return "مبارح";
-  if (days < 30) return `قبل ${days} يوم`;
-  if (days < 365) return `قبل ${Math.round(days / 30)} شهر`;
-  return `قبل ${Math.round(days / 365)} سنة`;
+  if (days < 30) return `قبل ${counted(days, DAY_FORMS)}`;
+  if (days < 365) return `قبل ${counted(Math.min(11, Math.floor(days / 30)), MONTH_FORMS)}`;
+  return `قبل ${counted(Math.floor(days / 365), YEAR_FORMS)}`;
 }
 
 export function emptyState(title: string, text: string, action?: [string, () => void]): HTMLElement {

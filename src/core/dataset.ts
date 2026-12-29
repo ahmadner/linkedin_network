@@ -1,6 +1,6 @@
 import { asRecord, asString, asStringList } from "./profile";
 import { canonicalSlug, connectionSlug, personKey, profileKey, splitHeadline } from "./text";
-import type { Dataset, ExportImport, Party, RawConnection, StoredMessage, SyncState } from "./types";
+import type { Dataset, ExportImport, ImportMeta, Party, RawConnection, StoredMessage, SyncState } from "./types";
 
 export interface SyncConnection {
   firstName: string;
@@ -147,6 +147,18 @@ function sortMessages(list: StoredMessage[]): StoredMessage[] {
   return list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
+const MESSAGES_FILE = "messages.csv";
+const INVITATIONS_FILE = "Invitations.csv";
+
+function withKeptFiles(meta: ImportMeta, kept: string[]): ImportMeta {
+  return {
+    ...meta,
+    filesFound: [...meta.filesFound, ...kept],
+    filesMissing: meta.filesMissing.filter((name) => !kept.includes(name)),
+    warnings: meta.warnings.filter((text) => !kept.some((name) => text.startsWith(name))),
+  };
+}
+
 export function mergeExport(current: Dataset, imported: ExportImport): Dataset {
   const owner = { ...current.owner };
   const guessed = owner.identityMethod !== "Profile.csv" && owner.identityMethod !== "LinkedIn sync";
@@ -156,8 +168,12 @@ export function mergeExport(current: Dataset, imported: ExportImport): Dataset {
     owner.identityMethod = imported.owner.identityMethod;
   }
   if (imported.owner.slug && (!owner.slug || corrected)) owner.slug = imported.owner.slug;
-  const keepMessages = !imported.meta.filesFound.includes("messages.csv");
-  const keepInvitations = !imported.meta.filesFound.includes("Invitations.csv");
+  const keepMessages = !imported.meta.filesFound.includes(MESSAGES_FILE);
+  const keepInvitations = !imported.meta.filesFound.includes(INVITATIONS_FILE);
+  const kept = [
+    ...(keepMessages && current.messages.some((m) => m.origin === "export") ? [MESSAGES_FILE] : []),
+    ...(keepInvitations && current.invitations.some((i) => i.origin === "export") ? [INVITATIONS_FILE] : []),
+  ];
 
   const knownIds = new Set(imported.messages.map((m) => m.id));
   const knownKeys = new Set(imported.messages.map(messageKey));
@@ -167,7 +183,7 @@ export function mergeExport(current: Dataset, imported: ExportImport): Dataset {
     connections: [...current.connections.filter((c) => c.origin !== "export"), ...imported.connections],
     messages: sortMessages([...current.messages.filter((m) => keepMessages || (m.origin !== "export" && !knownIds.has(m.id) && !knownKeys.has(messageKey(m)))), ...imported.messages]),
     invitations: [...current.invitations.filter((i) => keepInvitations || (i.origin !== "export" && !knownInvites.has(i.id))), ...imported.invitations],
-    importMeta: imported.meta,
+    importMeta: withKeptFiles(imported.meta, kept),
     sync: current.sync,
     photos: current.photos,
   });
@@ -220,7 +236,8 @@ export function mergeSync(current: Dataset, payload: SyncPayload): Dataset {
     const { position, company } = splitHeadline(c.headline);
     const url = `${PROFILE_PREFIX}${c.slug}`;
     const key = profileKey(url);
-    const companies = c.companies ?? bySlug.get(key)?.companies;
+    const previous = bySlug.get(key);
+    const companies = c.companies ?? previous?.companies;
     bySlug.set(key, {
       firstName: c.firstName,
       lastName: c.lastName,
@@ -228,7 +245,7 @@ export function mergeSync(current: Dataset, payload: SyncPayload): Dataset {
       email: "",
       company,
       position,
-      connectedOn: c.connectedAt,
+      connectedOn: c.connectedAt || previous?.connectedOn || "",
       origin: "linkedin",
       sourceRow: 0,
       issues: [...(company ? [] : ["missing_company"]), ...(position ? [] : ["missing_position"])],

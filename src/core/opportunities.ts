@@ -1,7 +1,9 @@
-import { daysBetween } from "./dates";
+import { daysBetween, todayIso } from "./dates";
+import { awaitingMe, awaitingThem, FOLLOW_UP_AFTER_DAYS } from "./history";
 import { activeOverride, conversations, sameMoment, type Conversation, type InboxOverride } from "./inbox";
 import { companyIndex } from "./companies";
 import { personKey } from "./text";
+import type { TrackedOpportunity } from "./tracker";
 import type { CompanyRow, Contact, ConversationAnalysis, Party, Profile, StoredMessage } from "./types";
 
 export type GapKind = "industry" | "company" | "function";
@@ -85,7 +87,6 @@ export const PLAY_LABEL: Record<PlayKind, string> = {
 
 const WEAK_BELOW = 5;
 const RECONNECT_AFTER_DAYS = 90;
-const FOLLOW_UP_AFTER_DAYS = 7;
 const PER_COMPANY = 2;
 const SIGNAL_DAYS = 60;
 const ADDED_DAYS = 30;
@@ -94,7 +95,7 @@ const RECRUITER_TITLE = "Technical Recruiter";
 const DONE_STATUS = "Closed - no fit";
 
 const SIGNAL_RE =
-  /\b(vacanc\w*|openings?|open\s+(?:role|position)s?|hiring|interview\w*|cv|resume|résumé|referr\w*|refer\s+you|job\s+(?:offer|opening|post\w*|description)|position|apply|application)\b|وظيف[؀-ۿ]*|شاغر|مقابل[ةه]|سيرت[كي]|السيرة\s*الذاتية|(?<![؀-ۿ])[وبل]?(?:ال|لل)?سي\s*في(?![؀-ۿ])|ترشيح|رشّح|رشح[؀-ۿ]*|توظيف|فرص[ةه]?\s*(?:عمل|شغل)|تقديم|قدّم/i;
+  /\b(vacanc\w*|openings?|open\s+(?:role|position)s?|hiring|interview\w*|cv|resume|referr\w*|refer\s+you|job\s+(?:offer|opening|opportunit\w*|post\w*|description)|position|apply|application)\b|résumé|وظيف[؀-ۿ]*|شاغر|مقابل[ةه]|سيرت[كي]|السيرة\s*الذاتية|(?<![؀-ۿ])[وبل]?(?:ال|لل)?سي\s*في(?![؀-ۿ])|ترشيح|رشّح|رشح[؀-ۿ]*|توظيف|فرص[ةه]?\s*(?:عمل|شغل)|تقديم|قدّم/i;
 
 export function linkedinPeopleSearch(keywords: string): string {
   return `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(keywords.trim())}`;
@@ -116,6 +117,14 @@ function isClosed(c: Contact): boolean {
   return c.tracking.status === DONE_STATUS;
 }
 
+function isExcluded(c: Contact): boolean {
+  return c.bucket === "X";
+}
+
+function isWaitingReply(c: Contact): boolean {
+  return c.mode === "nudge" && c.daysSinceContact !== null && c.daysSinceContact < FOLLOW_UP_AFTER_DAYS;
+}
+
 function isHiringSide(c: Contact, functions: Set<string>): boolean {
   return c.isRecruiter || (c.isDecisionMaker && (functions.size === 0 || functions.has(c.function)));
 }
@@ -133,7 +142,7 @@ function needsFor(kind: GapKind, target: string, contacts: number, recruiters: n
   return needs;
 }
 
-function adviceFor(kind: GapKind, target: string, gap: Pick<Gap, "contacts" | "needs" | "warm" | "best">): string {
+function adviceFor(kind: GapKind, target: string, gap: Pick<Gap, "contacts" | "needs" | "best">): string {
   const where = kind === "company" ? `بـ ${target}` : kind === "industry" ? `بقطاع ${target}` : `بتخصص ${target}`;
   if (gap.contacts === 0) {
     return kind === "company"
@@ -141,7 +150,7 @@ function adviceFor(kind: GapKind, target: string, gap: Pick<Gap, "contacts" | "n
       : `ما عندك حدا ${where}. ضيف 3 لـ 5 أشخاص، أولهم Recruiters وبعدهم مدراء.`;
   }
   const missing = gap.needs.filter((n) => n !== "people").map((n) => GAP_NEED_LABEL[n]);
-  const entry = gap.best ? ` أقرب مدخل عندك ${gap.best.fullName}${gap.warm > 0 ? "، وبتحكوا مع بعض" : ""}.` : "";
+  const entry = gap.best ? ` أقرب مدخل عندك ${gap.best.fullName}${isTwoWay(gap.best) ? "، وبتحكوا مع بعض" : ""}.` : "";
   if (missing.length > 0) return `عندك ${gap.contacts} ${where} بس ما في ${missing.join(" ولا ")}. ضيف واحد أو اثنين.${entry}`;
   if (gap.needs.includes("people")) return `عندك ${gap.contacts} بس ${where}. وسّع عشان يكون عندك أكثر من مدخل.${entry}`;
   return `تغطيتك ${where} منيحة.${entry}`;
@@ -156,10 +165,11 @@ function bestEntry(members: Contact[]): Contact | null {
   return best;
 }
 
-export function networkGaps(contacts: Contact[], profile: Profile, today = new Date().toISOString().slice(0, 10)): Gap[] {
+export function networkGaps(contacts: Contact[], profile: Profile, today = todayIso()): Gap[] {
   const t = profile.targeting;
   const location = profile.me.location.split(",")[0]?.trim() ?? "";
-  const functions = new Set(t.target_functions);
+  const fields = new Set(t.target_functions.filter((fn) => fn !== HR_FUNCTION));
+  const managesField = (c: Contact): boolean => c.isDecisionMaker && c.function !== HR_FUNCTION && (fields.size === 0 || fields.has(c.function));
   const leadTitle = (fn: string): string => fn === HR_FUNCTION ? "Talent Acquisition Manager" : `${fn.split("&")[0]?.trim() || fn} Manager`;
   const mainFunction = t.target_functions.find((fn) => fn !== HR_FUNCTION) ?? "Engineering & Software";
   const byCompany = new Map<string, Contact[]>();
@@ -172,6 +182,7 @@ export function networkGaps(contacts: Contact[], profile: Profile, today = new D
     else map.set(key, [c]);
   };
   for (const c of contacts) {
+    if (isExcluded(c)) continue;
     for (const key of c.companyKeys) add(byCompany, key, c);
     add(byIndustry, c.industry, c);
     add(byFunction, c.function, c);
@@ -184,7 +195,7 @@ export function networkGaps(contacts: Contact[], profile: Profile, today = new D
     let added30 = 0;
     for (const c of members) {
       if (c.isRecruiter) recruiters += 1;
-      if (c.isDecisionMaker && (kind === "function" || functions.size === 0 || functions.has(c.function))) decisionMakers += 1;
+      if (kind === "function" ? c.isDecisionMaker : managesField(c)) decisionMakers += 1;
       if (isTwoWay(c)) warm += 1;
       if (recentlyAdded(c, today)) added30 += 1;
     }
@@ -194,7 +205,7 @@ export function networkGaps(contacts: Contact[], profile: Profile, today = new D
     const recruiterSearch = linkedinPeopleSearch([RECRUITER_TITLE, scope, kind === "company" ? "" : location].filter(Boolean).join(" "));
     const managerSearch = linkedinPeopleSearch([leadTitle(kind === "function" ? target : mainFunction), scope, kind === "company" ? "" : location].filter(Boolean).join(" "));
     const best = bestEntry(members);
-    const base = { contacts, needs, warm, best };
+    const base = { contacts, needs, best };
     gaps.push({
       kind, target, contacts, recruiters, decisionMakers, warm, added30, level, needs, best,
       advice: adviceFor(kind, target, base),
@@ -222,6 +233,19 @@ function scoreReason(c: Contact): string {
   return bits.filter(Boolean).join(" · ");
 }
 
+export function followUpDue(c: Contact): boolean {
+  return awaitingThem(c) && c.bucket !== "X" && c.bucket !== "D" && (c.daysSinceContact ?? 0) >= FOLLOW_UP_AFTER_DAYS;
+}
+
+function worthReconnecting(c: Contact): boolean {
+  return c.mode === "reconnect" && (c.daysSinceContact ?? Infinity) >= RECONNECT_AFTER_DAYS;
+}
+
+export function worthStarting(c: Contact): boolean {
+  if ((c.bucket !== "A" && c.bucket !== "B") || isClosed(c) || awaitingMe(c)) return false;
+  return c.mode === "cold" || worthReconnecting(c);
+}
+
 export function suggestPeople(contacts: Contact[], limit = 60): PersonSuggestion[] {
   const out: PersonSuggestion[] = [];
   const perCompany = new Map<string, number>();
@@ -232,26 +256,26 @@ export function suggestPeople(contacts: Contact[], limit = 60): PersonSuggestion
     perCompany.set(key, used + 1);
     return true;
   };
-  const ranked = [...contacts].filter((c) => c.bucket !== "X" && !isClosed(c)).sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const ranked = [...contacts].sort((a, b) => b.score - a.score || a.idx - b.idx);
 
   for (const c of ranked) {
-    if (c.mode !== "nudge" || (c.daysSinceContact ?? 0) < FOLLOW_UP_AFTER_DAYS || c.bucket === "D" || c.history.lastDirection === "done") continue;
+    if (!followUpDue(c)) continue;
     if (take(c)) out.push({ contact: c, action: "follow_up", reason: `بعتتله قبل ${c.daysSinceContact ?? "?"} يوم وما رد. ${scoreReason(c)}` });
   }
   for (const c of ranked) {
-    if (c.mode !== "reconnect" || (c.daysSinceContact ?? Infinity) < RECONNECT_AFTER_DAYS || (c.bucket !== "A" && c.bucket !== "B")) continue;
+    if (!worthStarting(c) || c.mode !== "reconnect") continue;
     if (take(c)) out.push({ contact: c, action: "reconnect", reason: `حكيتوا قبل، وآخر تواصل قبل ${c.daysSinceContact ?? "?"} يوم. ${scoreReason(c)}` });
   }
   for (const c of ranked) {
-    if (c.mode !== "cold" || (c.bucket !== "A" && c.bucket !== "B")) continue;
+    if (!worthStarting(c) || c.mode !== "cold") continue;
     if (take(c)) out.push({ contact: c, action: "start", reason: `ما في تواصل بينكم لسا. ${scoreReason(c)}` });
   }
   const order: Record<ActionKind, number> = { follow_up: 0, reconnect: 1, start: 2 };
   return out.sort((a, b) => b.contact.score - a.contact.score || order[a.action] - order[b.action]).slice(0, limit);
 }
 
-export function playId(kind: PlayKind, personId: string, targetId = ""): string {
-  return `${kind}|${personId}|${targetId}`.slice(0, 300);
+export function playId(kind: PlayKind, personId: string, targetId = "", otherCompany = ""): string {
+  return `${kind}|${personId}|${targetId}${otherCompany ? `|${otherCompany}` : ""}`.slice(0, 300);
 }
 
 function byWarmth(a: Contact, b: Contact): number {
@@ -271,10 +295,12 @@ export function companyPlays(contacts: Contact[], companies: CompanyRow[], profi
   const functions = new Set(t.target_functions);
   const members = new Map<string, Contact[]>();
   for (const c of contacts) {
-    if (!c.companyKey || isClosed(c)) continue;
-    const list = members.get(c.companyKey);
-    if (list) list.push(c);
-    else members.set(c.companyKey, [c]);
+    if (isClosed(c) || isExcluded(c)) continue;
+    for (const key of c.companyKeys) {
+      const list = members.get(key);
+      if (list) list.push(c);
+      else members.set(key, [c]);
+    }
   }
   const plays: CompanyPlay[] = [];
   for (const company of companies) {
@@ -302,8 +328,10 @@ export function companyPlays(contacts: Contact[], companies: CompanyRow[], profi
       kind = "direct";
       person = target;
     } else {
+      const contact = bridge ?? people.filter((c) => !isWaitingReply(c)).sort((a, b) => b.score - a.score)[0];
+      if (!contact) continue;
       kind = "expand";
-      person = bridge ?? [...people].sort((a, b) => b.score - a.score)[0]!;
+      person = contact;
     }
     if (kind === "expand" && !targeted && person.bucket !== "A" && person.bucket !== "B" && !isTwoWay(person)) continue;
     const reasons: string[] = [targeted ? "من شركاتك المستهدفة" : `بقطاع ${company.industry}`, `بتعرف ${company.count} فيها`];
@@ -314,7 +342,7 @@ export function companyPlays(contacts: Contact[], companies: CompanyRow[], profi
     const kindWeight: Record<CompanyPlayKind, number> = { intro: 30, direct: 18, expand: 6 };
     const fresh = lead && lead.daysSinceContact !== null ? Math.max(0, 10 - Math.floor(lead.daysSinceContact / 30)) : 0;
     const priority = Math.round((targeted ? 40 : 12) + kindWeight[kind] + (company.hasRecruiter ? 8 : 0) + Math.min(10, company.count) + fresh + Math.max(person.score, goal?.score ?? 0) / 5);
-    plays.push({ id: playId(kind, person.id, goal?.id ?? ""), kind, company, targeted, priority, person, target: goal, warm: warm.length, reasons });
+    plays.push({ id: playId(kind, person.id, goal?.id ?? "", person.companyKey === company.key ? "" : company.key), kind, company, targeted, priority, person, target: goal, warm: warm.length, reasons });
   }
   return plays.sort((a, b) => b.priority - a.priority || b.company.count - a.company.count);
 }
@@ -324,11 +352,10 @@ function lastIncoming(history: StoredMessage[]): StoredMessage | undefined {
   return history[history.length - 1];
 }
 
-export function dormantContacts(contacts: Contact[], historyOf: (c: Contact) => StoredMessage[], limit = 30): Dormant[] {
+export function dormantContacts(contacts: Contact[], historyOf: (c: Contact) => StoredMessage[]): Dormant[] {
   return contacts
-    .filter((c) => isValuable(c) && isTwoWay(c) && !isClosed(c) && (c.daysSinceContact ?? 0) >= RECONNECT_AFTER_DAYS)
+    .filter((c) => isValuable(c) && isTwoWay(c) && !isClosed(c) && !isExcluded(c) && (c.daysSinceContact ?? 0) >= RECONNECT_AFTER_DAYS)
     .sort((a, b) => b.score - a.score || (a.daysSinceContact ?? 0) - (b.daysSinceContact ?? 0))
-    .slice(0, limit)
     .map((contact) => {
       const last = lastIncoming(historyOf(contact));
       return { id: playId("reconnect", contact.id), contact, lastText: last?.content.replace(/\s+/g, " ").trim() ?? "", lastAt: last?.at ?? contact.history.lastContact ?? "" };
@@ -359,17 +386,19 @@ export interface SignalInput {
   messages: StoredMessage[];
   analyses: Record<string, ConversationAnalysis>;
   inbox: Record<string, InboxOverride>;
+  opportunities?: Record<string, TrackedOpportunity>;
   today: string;
 }
 
+
 export function opportunitySignals(input: SignalInput): Signal[] {
-  const { contacts, messages, analyses, inbox, today } = input;
+  const { contacts, messages, analyses, inbox, opportunities = {}, today } = input;
   const bySlug = new Map<string, Contact>();
-  const byName = new Map<string, Contact>();
+  const byName = new Map<string, Contact | null>();
   for (const c of contacts) {
     if (c.slug) bySlug.set(c.slug, c);
     const key = personKey(c.fullName);
-    if (key && !byName.has(key)) byName.set(key, c);
+    if (key) byName.set(key, byName.has(key) ? null : c);
   }
   const all = conversations(messages);
   const talked = new Set(all.flatMap((conv) => conv.people.map((p) => p.slug)).filter((slug) => bySlug.has(slug)));
@@ -389,7 +418,11 @@ export function opportunitySignals(input: SignalInput): Signal[] {
     if (override?.status === "done") continue;
     const party = conv.people[0]!;
     const contact = find(party);
-    if (contact && isClosed(contact)) continue;
+    if (contact && (isClosed(contact) || isExcluded(contact))) continue;
+    const id = playId("signal", contact?.id ?? `conversation:${conv.key}`);
+    if (seen.has(id)) continue;
+    const tracked = opportunities[id];
+    if (tracked?.stage === "closed" && conv.last.at <= (tracked.stageAt || tracked.updatedAt)) continue;
     const analysis = analyses[`conversation:${conv.key}`.slice(0, 300)] ?? (contact ? analyses[contact.id] : undefined);
     const aiFresh = analysis && sameMoment(analysis.lastMessageAt, conv.last.at);
     if (aiFresh && analysis.stage === "closed") continue;
@@ -404,8 +437,6 @@ export function opportunitySignals(input: SignalInput): Signal[] {
       : awaiting ? "هم آخر من كتب. ردّ عليهم اليوم وثبّت الخطوة الجاية (موعد، CV، أو اسم الشخص المسؤول)."
         : days >= FOLLOW_UP_AFTER_DAYS ? `آخر رسالة منك قبل ${days} يوم. ابعت متابعة قصيرة واسأل عن الخطوة الجاية.`
           : "رديت عليهم. استنى ردّهم كم يوم، وجهّز اللي ممكن يطلبوه.";
-    const id = playId("signal", contact?.id ?? `conversation:${conv.key}`);
-    if (seen.has(id)) continue;
     seen.add(id);
     out.push({
       id,

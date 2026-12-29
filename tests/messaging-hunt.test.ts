@@ -4,7 +4,7 @@ import { emptyHistory } from "../src/core/history";
 import { activeOverride, buildConversations, manualDirections } from "../src/core/inbox";
 import { buildInsights, recentActivity } from "../src/core/insights";
 import { MessageBuilder, sincePhrase, tidy, withArticle, type MessageContext } from "../src/core/messages";
-import { opportunitySignals, suggestPeople } from "../src/core/opportunities";
+import { opportunitySignals, suggestPeople, worthStarting } from "../src/core/opportunities";
 import { PlayWriter } from "../src/core/plays";
 import { defaultProfile } from "../src/core/profile";
 import { TEMPLATE_IDS, TemplateBuilder } from "../src/core/templates";
@@ -202,9 +202,9 @@ describe("suggestions", () => {
     const starts = Array.from({ length: 250 }, (_, i) => person(`s${i}`, { score: 80 }));
     const contacts = [...owed, ...starts, person("acme-start", { companyKey: "acme", score: 60 }), person("late", { bucket: "C", score: 30, mode: "nudge", daysSinceContact: 20 })];
     const insights = buildInsights({ contacts, messages: [], posts: [], drafts: [], postsPerWeek: 0, profile: defaultProfile(), dataAt: "", today: TODAY });
-    expect(insights.followUps.map((s) => s.contact.id)).toEqual(["late"]);
-    expect(insights.starts).toHaveLength(251);
-    expect(insights.starts.some((s) => s.contact.id === "acme-start")).toBe(true);
+    expect(insights.followUps.top.map((s) => s.contact.id)).toEqual(["late"]);
+    expect(insights.starts.total).toBe(251);
+    expect(contacts.filter(worthStarting).some((c) => c.id === "acme-start")).toBe(true);
   });
 });
 

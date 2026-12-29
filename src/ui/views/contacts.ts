@@ -3,8 +3,12 @@ import { FUNCTION_LABELS, INDUSTRY_LABELS } from "../../core/classify";
 import { STAGE_LABEL, STAGES } from "../../core/conversation";
 import { conversationIndex } from "../../core/conversations";
 import { localStamp, todayIso } from "../../core/dates";
+import { awaitingThem } from "../../core/history";
+import { joinedRecently, repliesDue, repliesStale } from "../../core/insights";
+import { followUpDue, worthStarting } from "../../core/opportunities";
 import { MAX_BATCH, MESSAGE_SOURCES, messageFor, type MessageSource } from "../../core/outreach";
 import { newTracking } from "../../core/pipeline";
+import { sentDate } from "../../core/tracking";
 import { contactMatches, searchTerms } from "../../core/search";
 import { hasTag, normalizeTags, tagCounts } from "../../core/tags";
 import { TEMPLATE_IDS, TEMPLATE_LABEL, TEMPLATES_WITH_JOB, TemplateBuilder, type TemplateId } from "../../core/templates";
@@ -20,17 +24,21 @@ import { queueMessages } from "./outreach";
 
 const PAGE_SIZE = 50;
 const THREAD_SIZE = 30;
+const OLDEST_SEND = "2003-05-05";
 
 type SortKey = "score" | "fullName" | "companyClean" | "seniorityRank" | "daysSinceContact";
 type FilterKey = "bucket" | "mode" | "status" | "fn" | "industry" | "tag" | "stage";
 type Tab = "overview" | "thread" | "messages" | "track";
-export type Preset = "" | "reply" | "waiting" | "fresh";
+export type Preset = "" | "reply" | "stale" | "follow_up" | "waiting" | "start" | "new";
 
 const PRESETS: Array<[Preset, string]> = [
   ["", "الكل"],
   ["reply", "بدهم رد منك"],
+  ["follow_up", "وقت متابعتهم"],
+  ["start", "أولوية عالية ابدأ معهم"],
   ["waiting", "بانتظار ردهم"],
-  ["fresh", "أولوية عالية ما تواصلت معهم"],
+  ["stale", "رسائل أقدم من شهر"],
+  ["new", "جداد بآخر 30 يوم"],
 ];
 
 const SORTS: Array<[SortKey, string]> = [
@@ -74,11 +82,12 @@ const view = {
   drawerTop: 0,
 };
 
-let order: string[] = [];
+let walk: string[] = [];
 let redraw: (() => void) | null = null;
 
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || !view.selected || !redraw || !document.querySelector(".drawer")) return;
+  if (e.key !== "Escape" || !view.selected || !redraw || !document.querySelector(".drawer") || document.querySelector("dialog[open]")) return;
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   closeDrawer(redraw);
 });
 
@@ -90,14 +99,18 @@ function closeDrawer(rerender: () => void): void {
 }
 
 function inPreset(c: Contact): boolean {
-  if (view.preset === "reply") return awaitingMe(c);
-  if (view.preset === "waiting") return c.mode === "nudge";
-  if (view.preset === "fresh") return c.mode === "cold" && (c.bucket === "A" || c.bucket === "B");
-  return true;
+  switch (view.preset) {
+    case "reply": return repliesDue(c);
+    case "stale": return repliesStale(c);
+    case "follow_up": return followUpDue(c);
+    case "waiting": return awaitingThem(c);
+    case "start": return worthStarting(c);
+    case "new": return joinedRecently(c, todayIso());
+    default: return true;
+  }
 }
 
 function matches(c: Contact, analyses: Record<string, ConversationAnalysis>, terms: string[]): boolean {
-  if (!inPreset(c)) return false;
   if (view.company && !c.companyKeys.includes(view.company.key)) return false;
   if (view.bucket && c.bucket !== view.bucket) return false;
   if (view.mode && c.mode !== view.mode) return false;
@@ -145,7 +158,7 @@ function patchTracking(ctx: Ctx, c: Contact, patch: Partial<Tracking>, options: 
 }
 
 function setStatus(ctx: Ctx, c: Contact, status: string): void {
-  patchTracking(ctx, c, { status, ...(status !== "Not started" && !c.tracking.dateSent ? { dateSent: todayIso() } : {}) });
+  patchTracking(ctx, c, { status, dateSent: sentDate(c.tracking, status, todayIso()) });
 }
 
 function statusSelect(ctx: Ctx, c: Contact): HTMLSelectElement {
@@ -293,8 +306,10 @@ function messagesTab(ctx: Ctx, c: Contact, rerender: () => void): HTMLElement[] 
 
 function trackTab(ctx: Ctx, c: Contact): HTMLElement[] {
   const set = (patch: Partial<Tracking>): void => patchTracking(ctx, c, patch);
-  const date = h("input", { type: "date", value: c.tracking.dateSent, "aria-label": "تاريخ الإرسال" });
-  date.addEventListener("change", () => set({ dateSent: date.value }));
+  const date = h("input", { type: "date", value: c.tracking.dateSent, min: OLDEST_SEND, max: todayIso(), "aria-label": "تاريخ الإرسال" });
+  date.addEventListener("change", () => {
+    if (date.validity.valid) set({ dateSent: date.value });
+  });
   return [h("div", { class: "form-grid" },
     field("الحالة", statusSelect(ctx, c)),
     field("تاريخ الإرسال", h("div", { class: "row tight" }, date, h("button", { type: "button", class: "link", onclick: () => set({ dateSent: todayIso() }) }, "اليوم"))),
@@ -308,9 +323,9 @@ function trackTab(ctx: Ctx, c: Contact): HTMLElement[] {
 function drawer(ctx: Ctx, c: Contact, rerender: () => void): HTMLElement {
   const history = conversationOf(ctx, c);
   const close = (): void => closeDrawer(rerender);
-  const at = order.indexOf(c.id);
+  const at = walk.indexOf(c.id);
   const step = (delta: number): void => {
-    const next = order[at + delta];
+    const next = walk[at + delta];
     if (!next) return;
     view.selected = next;
     rerender();
@@ -340,7 +355,7 @@ function drawer(ctx: Ctx, c: Contact, rerender: () => void): HTMLElement {
           )),
         h("div", { class: "drawer-nav" },
           h("button", { type: "button", class: "icon-btn", disabled: at <= 0, "aria-label": "الشخص السابق", title: "السابق", onclick: () => step(-1) }, "›"),
-          h("button", { type: "button", class: "icon-btn", disabled: at < 0 || at >= order.length - 1, "aria-label": "الشخص التالي", title: "التالي", onclick: () => step(1) }, "‹"),
+          h("button", { type: "button", class: "icon-btn", disabled: at < 0 || at >= walk.length - 1, "aria-label": "الشخص التالي", title: "التالي", onclick: () => step(1) }, "‹"),
           h("button", { type: "button", class: "icon-btn", "aria-label": "إغلاق", title: "إغلاق (Esc)", onclick: close }, icon("close")),
         ),
       ),
@@ -372,10 +387,12 @@ function drawer(ctx: Ctx, c: Contact, rerender: () => void): HTMLElement {
 }
 
 export function closeContact(): void {
+  walk = [];
   view.selected = "";
 }
 
 export function openContact(ctx: Ctx, id: string): void {
+  walk = [];
   view.selected = id;
   view.tab = "overview";
   ctx.go("contacts");
@@ -388,7 +405,7 @@ export function showCompany(ctx: Ctx, company: CompanyFilter): void {
 export function showContacts(ctx: Ctx, preset: Preset, company: CompanyFilter | null = null): void {
   Object.assign(view, { preset, q: "", company, bucket: "", mode: "", status: "", fn: "", industry: "", tag: "", stage: "", page: 0, selected: "" });
   view.picked.clear();
-  if (preset === "reply" || preset === "waiting") Object.assign(view, { sort: "daysSinceContact", desc: false });
+  if (preset === "reply" || preset === "stale" || preset === "waiting") Object.assign(view, { sort: "daysSinceContact", desc: false });
   else Object.assign(view, { sort: "score", desc: true });
   ctx.go("contacts");
 }
@@ -400,6 +417,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
   const tags = tagCounts(all);
   const hasAnalyses = Object.keys(ctx.store.state.ai.analyses).length > 0;
   const host = h("div", { class: "table-host" });
+  const presetsHost = h("div", { class: "presets", role: "group", "aria-label": "عرض سريع" });
   const chipsHost = h("div", { class: "active-filters" });
   const bulkHost = h("div", { class: "bulk" });
 
@@ -413,16 +431,32 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
     stage: ["المحادثة", STAGE_LABEL],
   };
 
+  const drawPresets = (matching: Contact[]): void => {
+    const counts = new Map<Preset, number>();
+    const current = view.preset;
+    for (const [p] of PRESETS) {
+      view.preset = p;
+      counts.set(p, matching.filter(inPreset).length);
+    }
+    view.preset = current;
+    replace(presetsHost, PRESETS.map(([p, label]) =>
+      h("button", { type: "button", "data-key": p || "all", "aria-pressed": String(view.preset === p), class: p === "reply" && (counts.get(p) ?? 0) > 0 ? "hot" : "", onclick: () => { view.preset = p; view.page = 0; rerender(); } },
+        label, h("span", { class: "preset-count" }, fmtNumber(counts.get(p) ?? 0)))));
+  };
+
   const draw = (): void => {
     const analyses = ctx.store.state.ai.analyses;
     const terms = searchTerms(view.q);
-    const list = sortContacts(all.filter((c) => matches(c, analyses, terms)), view.sort, view.desc);
-    order = list.map((c) => c.id);
+    const matching = all.filter((c) => matches(c, analyses, terms));
+    drawPresets(matching);
+    const list = sortContacts(matching.filter(inPreset), view.sort, view.desc);
+    if (!view.selected) walk = [];
+    else if (walk.length === 0) walk = list.map((c) => c.id);
     const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
     view.page = Math.min(view.page, pages - 1);
     const rows = list.slice(view.page * PAGE_SIZE, (view.page + 1) * PAGE_SIZE);
-    const visible = new Set(order);
-    for (const id of view.picked) if (!visible.has(id)) view.picked.delete(id);
+    const picked = all.filter((c) => view.picked.has(c.id));
+    if (picked.length < view.picked.size) view.picked = new Set(picked.map((c) => c.id));
 
     const active = (Object.keys(filterNames) as FilterKey[]).filter((k) => view[k]);
     replace(chipsHost, active.length === 0 && !view.q && !view.company ? null : [
@@ -437,8 +471,9 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
       h("button", { type: "button", class: "link", onclick: () => { for (const k of active) view[k] = ""; view.q = ""; view.company = null; view.page = 0; rerender(); } }, "امسح الفلاتر"),
     ]);
 
-    const target = view.picked.size > 0 ? list.filter((c) => view.picked.has(c.id)) : list;
-    replace(bulkHost, bulkBar(target, list.length));
+    const shown = new Set(list);
+    const target = picked.length > 0 ? sortContacts(picked, view.sort, view.desc) : list;
+    replace(bulkHost, bulkBar(target, list.length, picked.filter((c) => !shown.has(c)).length));
 
     if (list.length === 0) {
       replace(host, h("div", { class: "card empty" }, h("h2", {}, "ما في حدا بهالفلاتر"), h("p", { class: "muted" }, "جرّب تمسح البحث أو بعض الفلاتر.")));
@@ -479,7 +514,6 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
         )),
         h("tbody", {}, rows.map((c) => {
           const pick = h("input", { type: "checkbox", checked: view.picked.has(c.id), "aria-label": `اختار ${c.fullName}` });
-          pick.addEventListener("click", (e) => e.stopPropagation());
           pick.addEventListener("change", () => {
             if (pick.checked) view.picked.add(c.id);
             else view.picked.delete(c.id);
@@ -487,7 +521,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
           });
           const role = c.positionPrimary || c.positionClean;
           const tr = h("tr", { class: c.id === view.selected ? "selected" : "", "data-id": c.id, tabindex: 0, "aria-label": c.fullName },
-            h("td", { class: "pick" }, pick),
+            h("td", { class: "pick", onclick: (e: Event) => e.stopPropagation() }, pick),
             h("td", { class: "who" }, h("span", { class: "person" }, avatar(ctx, c),
               h("span", { class: "person-text" },
                 h("span", { class: "name" }, c.fullName, c.ai ? h("span", { class: "ai-dot", title: "في رسائل AI" }, " ✦") : null, awaitingMe(c) ? h("span", { class: "dot-hot", title: "بستنى ردك" }) : null),
@@ -519,7 +553,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
     );
   };
 
-  const bulkBar = (target: Contact[], total: number): Array<HTMLElement | null> => {
+  const bulkBar = (target: Contact[], total: number, hidden: number): Array<HTMLElement | null> => {
     const picked = view.picked.size;
     const source = select(MESSAGE_SOURCES, view.source, (v) => (view.source = v as MessageSource), { "aria-label": "نوع الرسالة" });
     const queue = (): void => {
@@ -546,7 +580,7 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
     };
     return [
       h("span", { class: "bulk-count" },
-        picked > 0 ? h("strong", {}, `${fmtNumber(picked)} مختارين`) : h("strong", {}, `${fmtNumber(total)} شخص`),
+        picked > 0 ? h("strong", {}, `${fmtNumber(picked)} مختارين${hidden > 0 ? ` (${fmtNumber(hidden)} مش ظاهرين هون)` : ""}`) : h("strong", {}, `${fmtNumber(total)} شخص`),
         picked > 0 ? h("button", { type: "button", class: "link", onclick: () => { view.picked.clear(); draw(); } }, "إلغاء الاختيار") : h("span", { class: "muted small" }, "اختار ناس من الجدول أو اشتغل على كل النتيجة"),
       ),
       h("span", { class: "bulk-actions" },
@@ -570,32 +604,23 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
       rerender();
     }, { "aria-label": filterNames[key][0], class: view[key] ? "on" : "" });
 
-  const presetCounts = new Map<Preset, number>();
-  for (const [p] of PRESETS) {
-    const keep = view.preset;
-    view.preset = p;
-    presetCounts.set(p, all.filter(inPreset).length);
-    view.preset = keep;
-  }
-
   const extraActive = Boolean(view.fn || view.industry || view.tag || view.stage || view.mode);
   draw();
   const selected = view.selected ? all.find((c) => c.id === view.selected) : undefined;
   if (!selected) view.drawerKey = "";
   return h("div", { class: "view" },
-    h("div", { class: "presets", role: "group", "aria-label": "عرض سريع" }, PRESETS.map(([p, label]) =>
-      h("button", { type: "button", "aria-pressed": String(view.preset === p), class: p === "reply" && (presetCounts.get(p) ?? 0) > 0 ? "hot" : "", onclick: () => { view.preset = p; view.page = 0; view.picked.clear(); rerender(); } },
-        label, h("span", { class: "preset-count" }, fmtNumber(presetCounts.get(p) ?? 0))))),
+    presetsHost,
     h("div", { class: "filters card" },
       h("div", { class: "toolbar" },
         h("span", { class: "search-box" }, icon("search"), search),
         filter("bucket", "كل الأولويات", ["A", "B", "C", "D", "X"], { A: "A", B: "B", C: "C", D: "D", X: "X (مستبعد)" }),
         filter("status", "كل حالات المتابعة", [...STATUSES], STATUS_AR),
-        h("label", { class: "sort-pick" }, h("span", { class: "muted small" }, "الترتيب"),
-          select(SORTS, view.sort, (v) => { view.sort = v as SortKey; view.desc = v === "score" || v === "seniorityRank"; view.page = 0; rerender(); }, { "aria-label": "الترتيب" })),
-        h("button", { type: "button", class: extraActive || view.more ? "secondary small on" : "secondary small", "aria-expanded": String(view.more || extraActive), onclick: () => { view.more = !view.more; rerender(); } }, icon("filter"), "فلاتر أكثر"),
+        h("span", { class: "sort-pick" }, h("span", { class: "muted small" }, "الترتيب"),
+          select(SORTS, view.sort, (v) => { setSort(v as SortKey); rerender(); }, { "aria-label": "الترتيب" }),
+          h("button", { type: "button", class: "secondary small", "data-key": "sort-dir", "aria-label": view.desc ? "الترتيب تنازلي، اقلبه" : "الترتيب تصاعدي، اقلبه", title: "اقلب الترتيب", onclick: () => { setSort(view.sort); rerender(); } }, view.desc ? "▼" : "▲")),
+        h("button", { type: "button", class: extraActive || view.more ? "secondary small on" : "secondary small", "aria-expanded": String(view.more), onclick: () => { view.more = !view.more; rerender(); } }, icon("filter"), "فلاتر أكثر"),
       ),
-      view.more || extraActive ? h("div", { class: "toolbar more" },
+      view.more ? h("div", { class: "toolbar more" },
         filter("mode", "كل أنواع التواصل", ["cold", "reconnect", "nudge"], MODE_AR),
         filter("fn", "كل التخصصات", FUNCTION_LABELS),
         filter("industry", "كل القطاعات", INDUSTRY_LABELS),

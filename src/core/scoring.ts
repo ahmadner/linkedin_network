@@ -28,7 +28,8 @@ export interface ScoreInput {
   function: string;
   allFunctions: string[];
   industry: string;
-  companyKey: string;
+  companies: string[];
+  companyKeys: string[];
   companyClean: string;
   emailValid: boolean;
   connectedDate: string | null;
@@ -41,6 +42,7 @@ export interface ScoreInput {
 export interface ScoreResult {
   score: number;
   bucket: Bucket;
+  fitBucket: Bucket;
   breakdown: string;
 }
 
@@ -86,9 +88,8 @@ function fmt(value: number): string {
 }
 
 export function scoreContact(input: ScoreInput, t: PreparedTargeting, today: string): ScoreResult {
-  const ck = input.companyKey.toLowerCase();
-  const cc = input.companyClean.trim().toLowerCase();
-  if (ck && (t.excluded.has(ck) || t.excluded.has(cc))) return { score: 0, bucket: "X", breakdown: "excluded company" };
+  const employers = [...input.companyKeys, ...input.companies].map((name) => name.trim().toLowerCase());
+  if (employers.some((name) => t.excluded.has(name))) return { score: 0, bucket: "X", fitBucket: "X", breakdown: "excluded company" };
 
   const parts: string[] = [];
   let total = 0;
@@ -107,7 +108,7 @@ export function scoreContact(input: ScoreInput, t: PreparedTargeting, today: str
   if (input.seniorityRank > 0) {
     add((input.seniorityRank / 95) * weight(t, "decision_maker_max"), `seniority ${input.seniority}`);
   }
-  if (ck && (t.companies.has(ck) || t.companies.has(cc))) add(weight(t, "target_company"), "target company");
+  if (employers.some((name) => t.companies.has(name))) add(weight(t, "target_company"), "target company");
   if (t.industries.has(input.industry.toLowerCase())) add(weight(t, "target_industry"), "target industry");
 
   if (inTargetFunction) add(weight(t, "target_function"), "target function");
@@ -125,14 +126,20 @@ export function scoreContact(input: ScoreInput, t: PreparedTargeting, today: str
   if (input.companyContactCount >= 3) {
     add(weight(t, "multi_contact_company"), `${input.companyContactCount} contacts at this company`);
   }
-  if (input.mode === "nudge") add(weight(t, "penalty_awaiting_reply"), "written to, no reply");
+  let contactPenalty = 0;
+  if (input.mode === "nudge") {
+    contactPenalty += weight(t, "penalty_awaiting_reply");
+    add(weight(t, "penalty_awaiting_reply"), "written to, no reply");
+  }
   if (input.daysSinceContact !== null && input.daysSinceContact <= 30) {
+    contactPenalty += weight(t, "penalty_contacted_recently");
     add(weight(t, "penalty_contacted_recently"), `contacted ${input.daysSinceContact} days ago`);
   }
   if (input.seniority === "Student" || input.seniority === "Intern / Trainee") add(weight(t, "penalty_student"), "student/intern");
   if (!input.companyClean) add(weight(t, "penalty_no_company"), "no company");
 
-  const score = Math.round(Math.max(0, Math.min(100, total)));
-  const bucket: Bucket = score >= t.buckets.A ? "A" : score >= t.buckets.B ? "B" : score >= t.buckets.C ? "C" : "D";
-  return { score, bucket, breakdown: parts.length > 0 ? parts.join("; ") : "no positive signals" };
+  const bounded = (value: number): number => Math.round(Math.max(0, Math.min(100, value)));
+  const bucketOf = (value: number): Bucket => value >= t.buckets.A ? "A" : value >= t.buckets.B ? "B" : value >= t.buckets.C ? "C" : "D";
+  const score = bounded(total);
+  return { score, bucket: bucketOf(score), fitBucket: bucketOf(bounded(total - contactPenalty)), breakdown: parts.length > 0 ? parts.join("; ") : "no positive signals" };
 }

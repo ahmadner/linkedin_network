@@ -2,15 +2,17 @@ import { setApiKey } from "../../ai/key";
 import { mergeExportPosts } from "../../core/content";
 import { mergeExport } from "../../core/dataset";
 import { sanitizeProfile } from "../../core/profile";
+import { todayIso } from "../../core/dates";
 import { profileGaps } from "../../core/messages";
-import type { LogEntry, MeProfile } from "../../core/types";
+import { personKey, profileKey } from "../../core/text";
+import type { Dataset, LogEntry, MeProfile } from "../../core/types";
 import { filesFrom, importExportInBackground, loadStateInBackground, saveStateInBackground } from "../../io/background";
 import { decodeBytes } from "../../io/csv";
-import { clearStoredState, readImages, replaceImages } from "../../io/db";
+import { clearStoredState, readImages, replaceImages, requestPersistentStorage } from "../../io/db";
 import { forgetAllImageUrls } from "../../io/images";
 import { readTrackingWorkbook, trackingTemplateWorkbook, XLSX_TYPE } from "../../io/excel";
 import { LOG_FIELDS, logTemplateCsv, parseLogCsv, parseProfileJson, PROFILE_FIELDS, profileTemplateJson, TRACKING_FIELDS, type FieldGuide, type ImportIssue } from "../../io/imports";
-import { emptyState, sanitizeTracking, stateFileName } from "../../io/state";
+import { emptyState, sanitizeTracking, stateFileName, type AppState } from "../../io/state";
 import { IS_FIREFOX, LOCAL_TOOL } from "../../linkedin/bridge";
 import { badge, card, type Ctx } from "../context";
 import { confirmDialog } from "../confirm";
@@ -36,6 +38,19 @@ function fillEmptyProfile(me: MeProfile, suggested: Partial<MeProfile>): MeProfi
   return next;
 }
 
+function keepStorage(): void {
+  if (!IS_FIREFOX) requestPersistentStorage();
+}
+
+function hasWork({ dataset, tracking, log, content }: AppState): boolean {
+  return dataset.connections.length + dataset.messages.length + log.length + content.drafts.length + content.posts.length + Object.keys(tracking).length > 0;
+}
+
+function sizeOf(d: Dataset): string {
+  const people = new Set(d.connections.map((c) => profileKey(c.profileUrl) || personKey(`${c.firstName} ${c.lastName}`)));
+  return `${fmtNumber(people.size)} شخص و ${fmtNumber(d.messages.length)} رسالة`;
+}
+
 async function importExportFiles(ctx: Ctx, files: File[]): Promise<void> {
   if (files.length === 0) return;
   const label = files.map((f) => f.name).join(", ");
@@ -49,6 +64,7 @@ async function importExportFiles(ctx: Ctx, files: File[]): Promise<void> {
     s.profile.me = fillEmptyProfile(s.profile.me, imported.suggestedProfile);
     if (imported.posts.length > 0) s.content.posts = mergeExportPosts(s.content.posts, imported.posts);
   });
+  keepStorage();
   const posts = imported.posts.length > 0 ? `، ${fmtNumber(imported.posts.length)} منشور` : "";
   ctx.toast(`تم: ${fmtNumber(imported.connections.length)} شخص، ${fmtNumber(imported.messages.length)} رسالة، ${fmtNumber(imported.invitations.length)} دعوة${posts}`);
 }
@@ -179,8 +195,6 @@ interface ImportReport {
 
 let lastReport: ImportReport | null = null;
 
-const stamp = (): string => new Date().toISOString().slice(0, 10);
-
 function report(ctx: Ctx, rerender: () => void, next: ImportReport): void {
   lastReport = next;
   if (next.error) ctx.toast(next.error, "error");
@@ -224,14 +238,16 @@ async function importTracking(ctx: Ctx, rerender: () => void): Promise<void> {
   const [file] = await pickFiles(".xlsx");
   if (!file) return;
   const title = `المتابعة: ${file.name}`;
-  const result = await ctx.busy("قراءة ملف المتابعة…", async () => readTrackingWorkbook(await file.arrayBuffer()));
+  const contacts = ctx.store.hasData ? ctx.store.analysis.contacts : [];
+  const ids = new Map(contacts.map((c) => [c.profileUrl, c.id] as const));
+  const result = await ctx.busy("قراءة ملف المتابعة…", async () => readTrackingWorkbook(await file.arrayBuffer(), ids));
   if (!result) return;
   if (result.error) return report(ctx, rerender, { title, summary: "", issues: result.issues, error: result.error });
-  const known = new Set(ctx.store.hasData ? ctx.store.analysis.contacts.map((c) => c.slug).filter(Boolean) : []);
+  const known = new Set(contacts.map((c) => c.id));
   let unknown = 0;
   ctx.store.update((s) => {
     for (const [key, values] of result.items) {
-      if (!known.has(key.slice(5))) unknown += 1;
+      if (!known.has(key)) unknown += 1;
       s.tracking[key] = sanitizeTracking({ ...s.tracking[key], ...values });
     }
   });
@@ -300,7 +316,7 @@ function importCard(ctx: Ctx, rerender: () => void): HTMLElement {
   const contacts = ctx.store.hasData ? ctx.store.analysis.contacts : [];
   const trackingTemplate = async (): Promise<void> => {
     const buffer = await ctx.busy("تجهيز قالب المتابعة…", () => trackingTemplateWorkbook(contacts));
-    if (buffer) download(`tracking_template_${stamp()}.xlsx`, buffer, XLSX_TYPE);
+    if (buffer) download(`tracking_template_${todayIso()}.xlsx`, buffer, XLSX_TYPE);
   };
   return h("section", { class: "card" },
     h("h2", {}, "استيراد إضافي"),
@@ -360,25 +376,38 @@ export function renderData(ctx: Ctx, rerender: () => void): HTMLElement {
   const loadState = async (): Promise<void> => {
     const [file] = await pickFiles(".zip");
     if (!file) return;
-    const bundle = await ctx.busy("قراءة ملف الحفظ…", async () => {
-      const loaded = await loadStateInBackground(new Uint8Array(await file.arrayBuffer()));
-      await replaceImages(loaded.images);
-      forgetAllImageUrls();
-      return loaded;
-    });
+    const bundle = await ctx.busy("قراءة ملف الحفظ…", async () => loadStateInBackground(new Uint8Array(await file.arrayBuffer())));
     if (!bundle) return;
-    ctx.store.replace(bundle.state);
+    const { state } = ctx.store;
+    if (hasWork(state) && !(await confirmDialog({
+      title: "نستبدل بياناتك الحالية بملف الحفظ؟",
+      message: `الملف فيه ${sizeOf(bundle.state.dataset)}، وعندك هلأ ${sizeOf(state.dataset)}. كل اللي عندك هلأ بينمسح، حتى المتابعة والملاحظات والمحتوى، وبيجي محله اللي بالملف.`,
+      confirm: "استبدل بياناتي",
+      danger: true,
+    }))) return;
+    if (syncRunning()) await stopSync(ctx, rerender);
+    const saved = await ctx.busy("استرجاع البيانات…", async () => {
+      await replaceImages(bundle.images);
+      forgetAllImageUrls();
+      ctx.store.replace(bundle.state);
+      return ctx.store.flush();
+    });
+    if (!saved) return;
+    keepStorage();
     ctx.toast("رجعت كل البيانات من ملف الحفظ");
   };
   const reset = async (): Promise<void> => {
     if (!(await confirmDialog({ title: "نمسح كل البيانات من هاد المتصفح؟", message: "رح ينمسح كمان مفتاح OpenAI وقائمة الإرسال. إذا ما نزّلت ملف حفظ قبل، ما في طريقة ترجّع البيانات.", confirm: "امسح كل شي", danger: true }))) return;
     if (syncRunning()) await stopSync(ctx, rerender);
-    await clearStoredState();
-    setApiKey("", false);
-    await clearQueue();
-    forgetAllImageUrls();
-    ctx.store.replace(emptyState());
-    ctx.toast("انمسحت البيانات المحلية");
+    const cleared = await ctx.busy("مسح البيانات…", async () => {
+      await clearStoredState();
+      setApiKey("", false);
+      await clearQueue();
+      forgetAllImageUrls();
+      ctx.store.replace(emptyState());
+      return ctx.store.flush();
+    });
+    if (cleared) ctx.toast("انمسحت البيانات المحلية");
   };
 
   const exportCard = card(ctx.store.hasData ? "ملف الـ Export من LinkedIn" : "١. أول تحميل: ملف الـ Export من LinkedIn",

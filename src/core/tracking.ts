@@ -1,3 +1,5 @@
+import type { Tracking } from "./types";
+
 export const STATUSES = ["Not started", "Note sent", "Message sent", "Follow-up sent", "Replied", "Meeting booked", "Referred", "Closed - no fit"] as const;
 
 export const STATUS_AR: Record<string, string> = {
@@ -14,6 +16,13 @@ export const STATUS_AR: Record<string, string> = {
 export const REPLIED_VALUES = ["Yes", "No", "Pending"] as const;
 
 export const REPLIED_AR: Record<string, string> = { Yes: "نعم", No: "لا", Pending: "بانتظار" };
+
+const SEND_STATUSES = new Set(["Note sent", "Message sent", "Follow-up sent"]);
+
+export function sentDate(previous: Tracking, status: string, today: string): string {
+  const followedUp = status === "Follow-up sent" && previous.status !== status;
+  return SEND_STATUSES.has(status) && (followedUp || !previous.dateSent) ? today : previous.dateSent;
+}
 
 const key = (v: string): string => v.trim().toLowerCase().replace(/\s+/g, " ");
 
