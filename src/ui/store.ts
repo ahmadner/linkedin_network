@@ -1,23 +1,52 @@
 import { todayIso } from "../core/dates";
 import { analyze } from "../core/pipeline";
-import type { Analysis, Dataset } from "../core/types";
-import { saveStoredState } from "../io/db";
-import { emptyState, type AppState } from "../io/state";
-import { debounce } from "./dom";
+import type { Analysis } from "../core/types";
+import { loadStoredParts, loadStoredState, saveStoredParts, STATE_PARTS, type StatePart } from "../io/db";
+import { emptyState, reviveState, type AppState } from "../io/state";
+import { whenIdle } from "./dom";
 import { errorText } from "./errors";
 
 type Listener = () => void;
 
+const SAVE_DELAY_MS = 600;
+const CHANNEL = "linkedin-network-state";
+
+function copyPart<K extends StatePart>(from: Partial<AppState>, to: Partial<AppState>, part: K): void {
+  to[part] = from[part];
+}
+
 export class Store {
   private current: AppState;
-  private cached: Analysis | null = null;
+  private cached: { analysis: Analysis; today: string } | null = null;
   private readonly listeners = new Set<Listener>();
-  private savedDataset: Dataset | null = null;
+  private readonly saved = new Map<StatePart, unknown>();
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private emitPending = false;
+  private channel: BroadcastChannel | null = null;
+  loadError = "";
   saveError = "";
   savedAt = "";
+  onSaveError: (text: string) => void = () => undefined;
 
-  constructor(initial: AppState = emptyState()) {
-    this.current = initial;
+  constructor(initial?: AppState) {
+    this.current = initial ?? emptyState();
+    if (initial) this.markSaved(STATE_PARTS);
+  }
+
+  static async open(): Promise<Store> {
+    let store: Store;
+    try {
+      const raw = await loadStoredState();
+      const state = raw === undefined ? undefined : reviveState(raw);
+      if (state === null) throw new Error("ملف البيانات ناقص");
+      store = new Store(state);
+    } catch (error) {
+      store = new Store();
+      store.loadError = `ما قدرت أقرأ بياناتك المحفوظة بهاد المتصفح (${errorText(error)}). ما رح أحفظ إشي فوقها. حدّث الصفحة، وإذا ضلت المشكلة ارفع ملف حفظ من صفحة البيانات.`;
+      store.saveError = store.loadError;
+    }
+    store.connect();
+    return store;
   }
 
   get state(): AppState {
@@ -25,18 +54,24 @@ export class Store {
   }
 
   get analysis(): Analysis {
-    this.cached ??= analyze({
-      dataset: this.current.dataset,
-      profile: this.current.profile,
-      overrides: this.current.overrides,
-      tracking: this.current.tracking,
-      log: this.current.log,
-      inbox: this.current.inbox,
-      aiMessages: this.current.ai.messages,
-      aiClassifications: this.current.ai.classifications,
-      today: todayIso(),
-    });
-    return this.cached;
+    const today = todayIso();
+    if (this.cached?.today !== today) {
+      this.cached = {
+        today,
+        analysis: analyze({
+          dataset: this.current.dataset,
+          profile: this.current.profile,
+          overrides: this.current.overrides,
+          tracking: this.current.tracking,
+          log: this.current.log,
+          inbox: this.current.inbox,
+          aiMessages: this.current.ai.messages,
+          aiClassifications: this.current.ai.classifications,
+          today,
+        }),
+      };
+    }
+    return this.cached.analysis;
   }
 
   get hasData(): boolean {
@@ -58,6 +93,8 @@ export class Store {
   replace(next: AppState): void {
     this.current = next;
     this.cached = null;
+    this.loadError = "";
+    this.saved.clear();
     this.persist();
     this.emit();
   }
@@ -66,16 +103,74 @@ export class Store {
     for (const listener of this.listeners) listener();
   }
 
-  private readonly persist = debounce(() => {
-    const dataset = this.current.dataset;
-    saveStoredState(this.current, dataset !== this.savedDataset)
-      .then(() => {
-        this.savedDataset = dataset;
-        this.saveError = "";
-        this.savedAt = new Date().toLocaleTimeString();
-      })
-      .catch((error: unknown) => {
-        this.saveError = errorText(error);
+  flush(): Promise<void> {
+    if (this.timer === undefined && !this.saveError) return Promise.resolve();
+    return this.save();
+  }
+
+  private connect(): void {
+    window.addEventListener("pagehide", () => void this.flush());
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") void this.flush();
+    });
+    if (typeof BroadcastChannel === "undefined") return;
+    this.channel = new BroadcastChannel(CHANNEL);
+    this.channel.onmessage = (event: MessageEvent<StatePart[]>) => void this.adopt(event.data);
+  }
+
+  private persist(): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.save(), SAVE_DELAY_MS);
+  }
+
+  private token(part: StatePart): unknown {
+    return part === "dataset" ? this.current.dataset : JSON.stringify(this.current[part]);
+  }
+
+  private markSaved(parts: readonly StatePart[]): void {
+    for (const part of parts) this.saved.set(part, this.token(part));
+  }
+
+  private async save(): Promise<void> {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.loadError) return;
+    const tokens = STATE_PARTS.map((part) => [part, this.token(part)] as const).filter(([part, token]) => this.saved.get(part) !== token);
+    const changed = tokens.map(([part]) => part);
+    const parts: Partial<AppState> = {};
+    for (const part of changed) copyPart(this.current, parts, part);
+    try {
+      if (changed.length > 0) await saveStoredParts(parts);
+      for (const [part, token] of tokens) this.saved.set(part, token);
+      this.saveError = "";
+      this.savedAt = new Date().toLocaleTimeString();
+      if (changed.length > 0) this.channel?.postMessage(changed);
+    } catch (error) {
+      const text = errorText(error);
+      if (text !== this.saveError) this.onSaveError(text);
+      this.saveError = text;
+    }
+  }
+
+  private async adopt(parts: StatePart[]): Promise<void> {
+    if (this.loadError) return;
+    const before = new Map(parts.map((part) => [part, this.token(part)]));
+    try {
+      const stored = reviveState({ ...emptyState(), ...(await loadStoredParts(parts)) });
+      if (!stored) return;
+      const clean = parts.filter((part) => this.saved.get(part) === this.token(part) && before.get(part) === this.token(part));
+      for (const part of clean) copyPart(stored, this.current, part);
+      this.markSaved(clean);
+      this.cached = null;
+      if (this.emitPending) return;
+      this.emitPending = true;
+      whenIdle(() => {
+        this.emitPending = false;
+        this.emit();
       });
-  }, 600);
+    } catch (error) {
+      this.saveError = errorText(error);
+      this.onSaveError(this.saveError);
+    }
+  }
 }

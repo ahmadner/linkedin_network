@@ -50,7 +50,7 @@ describe("state zip", () => {
 
   it("rejects foreign zips and malicious YAML", () => {
     expect(() => importStateZip(zipSync({ "meta.yaml": strToU8("format: other") }))).toThrow(/not a saved state/);
-    const bomb = "a: &a [x, x, x, x, x, x, x, x, x, x]\n" + Array.from({ length: 60 }, (_, i) => `b${i}: [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]`).join("\n");
+    const bomb = Array.from({ length: 10 }, (_, i) => `a${i}: &a${i} [${Array.from({ length: 10 }, () => (i === 0 ? "x" : `*a${i - 1}`)).join(", ")}]`).join("\n");
     expect(() => importStateZip(zipSync({ "meta.yaml": strToU8("format: linkedin-network-tool\nversion: 1"), "connections.yaml": strToU8(bomb) }))).toThrow();
   });
 
