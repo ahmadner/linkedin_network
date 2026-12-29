@@ -1,10 +1,9 @@
 import { artDirection, defaultLength, finalImagePrompt, freeDates, generateImage, suggestIdeas, weekdayIndex, writePost, type PostBrief, type SeriesContext, type SeriesPlan, type Tone, type WriteStage } from "../ai/content";
 import { isFatalError, mapLimit, type AiConfig } from "../ai/openai";
-import { draftTitle, newDraft, newId, withVersion, type ContentIdea, type ContentSeries, type Draft, type ImageMeta } from "../core/content";
+import { dateChange, draftTitle, newDraft, newId, withVersion, type ContentIdea, type ContentSeries, type Draft, type ImageMeta } from "../core/content";
 import { base64Blob, prepareImage, storeImage } from "../io/images";
 import { aiErrorText, type Ctx } from "./context";
 import { fmtNumber } from "./dom";
-import { errorText } from "./errors";
 
 type Progress = (text: string) => void;
 
@@ -28,6 +27,12 @@ export function addDraft(ctx: Ctx, draft: Draft): Draft {
     s.content.drafts = [draft, ...s.content.drafts];
   }, { recompute: false, emit: false });
   return draft;
+}
+
+export function removeDraft(ctx: Ctx, id: string): void {
+  ctx.store.update((s) => {
+    s.content.drafts = s.content.drafts.filter((d) => d.id !== id);
+  }, { recompute: false, emit: false });
 }
 
 export function ideaDraft(idea: ContentIdea, extra: Partial<Draft> = {}): Draft {
@@ -77,6 +82,14 @@ const STAGE_TEXT: Record<WriteStage, string> = {
   edit: "مراجعة المحرر وتحسين المنشور…",
 };
 
+export function hasSlides(d: Draft): boolean {
+  return d.slides.some((x) => x.title.trim() || x.body.trim());
+}
+
+export function hasPoll(d: Draft): boolean {
+  return Boolean(d.pollQuestion.trim()) || d.pollOptions.some((o) => o.trim());
+}
+
 export async function writeDraft(ctx: Ctx, cfg: AiConfig, id: string, options: WriteOptions = {}): Promise<Draft | undefined> {
   const d = findDraft(ctx, id);
   if (!d) return undefined;
@@ -90,6 +103,7 @@ export async function writeDraft(ctx: Ctx, cfg: AiConfig, id: string, options: W
     tone: options.tone ?? "professional",
     length: options.length ?? defaultLength(d.format),
     details: [options.details?.trim() ?? "", d.status === "idea" ? d.notes : ""].filter(Boolean).join("\n"),
+    current: d.status === "idea" ? "" : d.text.trim(),
     series: seriesContext(ctx, d),
   };
   const progress = options.progress;
@@ -97,27 +111,28 @@ export async function writeDraft(ctx: Ctx, cfg: AiConfig, id: string, options: W
   updateDraft(ctx, id, (x) => {
     const next: Draft = { ...withVersion(x, w.text, "ai-write"), title: x.title || w.title, hashtags: x.hashtags.length > 0 ? x.hashtags : w.hashtags };
     if (x.status === "idea") next.status = x.scheduledFor ? "scheduled" : "draft";
-    if (x.format === "carousel" && w.slides.length > 0) next.slides = w.slides;
-    if (x.format === "poll" && w.pollQuestion) Object.assign(next, { pollQuestion: w.pollQuestion, pollOptions: w.pollOptions });
+    if (x.format === "carousel" && !hasSlides(x) && w.slides.length > 0) next.slides = w.slides;
+    if (x.format === "poll" && !hasPoll(x) && w.pollQuestion) Object.assign(next, { pollQuestion: w.pollQuestion, pollOptions: w.pollOptions });
     return next;
   }, false);
   return findDraft(ctx, id);
 }
 
 export async function saveImages(ctx: Ctx, draftId: string, blobs: Blob[], meta: Omit<ImageMeta, "id" | "draftId" | "createdAt" | "width" | "height">, pick = true): Promise<string[]> {
-  const metas: ImageMeta[] = [];
+  const ids: string[] = [];
   for (const blob of blobs) {
     const prepared = await prepareImage(blob);
     const id = newId("img");
     await storeImage(id, prepared.blob);
-    metas.push({ ...meta, id, draftId, createdAt: new Date().toISOString(), width: prepared.width, height: prepared.height });
+    const at = new Date().toISOString();
+    const chosen = pick && ids.length === 0;
+    ctx.store.update((s) => {
+      s.content.images[id] = { ...meta, id, draftId, createdAt: at, width: prepared.width, height: prepared.height };
+      if (chosen) s.content.drafts = s.content.drafts.map((x) => (x.id === draftId ? { ...x, imageId: id, format: x.format === "text" ? "image" : x.format, updatedAt: at } : x));
+    }, { recompute: false, emit: false });
+    ids.push(id);
   }
-  if (metas.length === 0) return [];
-  ctx.store.update((s) => {
-    for (const m of metas) s.content.images[m.id] = m;
-    if (pick) s.content.drafts = s.content.drafts.map((x) => (x.id === draftId ? { ...x, imageId: metas[0]!.id, format: x.format === "text" ? "image" : x.format, updatedAt: new Date().toISOString() } : x));
-  }, { recompute: false, emit: false });
-  return metas.map((m) => m.id);
+  return ids;
 }
 
 export interface DesignOptions {
@@ -184,7 +199,7 @@ export function nextDates(ctx: Ctx, count: number, from = todayIso()): string[] 
 }
 
 export function scheduleDraft(ctx: Ctx, id: string, date: string): void {
-  updateDraft(ctx, id, (x) => ({ ...x, scheduledFor: date, status: x.text.trim() && x.status !== "published" ? "scheduled" : x.status }), false);
+  updateDraft(ctx, id, (x) => ({ ...x, ...dateChange(x, date) }), false);
 }
 
 export interface BatchResult {
@@ -294,11 +309,7 @@ export async function autopilot(ctx: Ctx, cfg: AiConfig, options: AutopilotOptio
   try {
     await writeDraft(ctx, cfg, draft.id, { progress });
   } catch (error) {
-    if (options.topic.trim()) {
-      ctx.store.update((st) => {
-        st.content.drafts = st.content.drafts.filter((d) => d.id !== draft.id);
-      }, { recompute: false, emit: false });
-    }
+    if (options.topic.trim()) removeDraft(ctx, draft.id);
     throw error;
   }
   let imageError = "";
@@ -308,7 +319,7 @@ export async function autopilot(ctx: Ctx, cfg: AiConfig, options: AutopilotOptio
       await designImage(ctx, cfg, draft.id, {}, progress);
     } catch (error) {
       if (cfg.signal?.aborted) throw error;
-      imageError = errorText(error);
+      imageError = aiErrorText(error, cfg.model);
     }
   }
   let date = "";
