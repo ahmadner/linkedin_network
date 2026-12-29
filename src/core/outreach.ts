@@ -1,7 +1,8 @@
-import type { Candidate, OutboxItem } from "../../extension/src/protocol";
+import type { Candidate } from "../../extension/src/protocol";
 import { localDay } from "./dates";
 import { newTracking } from "./pipeline";
 import { TEMPLATE_IDS, TEMPLATE_LABEL, TemplateBuilder, type TemplateId } from "./templates";
+import { canonicalSlug, greetingName, stripJunk } from "./text";
 import type { AiTemplate, Contact, Lang, MessageSet, Profile, Tracking } from "./types";
 
 export type MessageSource = "message_ar" | "message_en" | "followup_ar" | "followup_en" | `tpl:${TemplateId}:${Lang}`;
@@ -30,9 +31,15 @@ export function messageFor(c: Contact, source: MessageSource, profile: Profile, 
   return set[source as keyof MessageSet].trim();
 }
 
+const TITLE = /^(?:mr|mrs|ms|miss|dr|eng|engr|prof|أ\.د|د|م|أ)(?:\.\s*|\s+)/i;
+
+export function firstName(name: string): string {
+  return greetingName("", stripJunk(name).replace(TITLE, ""));
+}
+
 export function personalize(note: string, name: string): string {
-  const first = name.trim().split(/\s+/)[0] ?? "";
-  return note.replace(/\{name\}/g, first).replace(/[ \t]+/g, " ").replace(/ ([،,.!؟?])/g, "$1").trim();
+  const first = firstName(name);
+  return note.replace(/\{name\}/g, () => first).replace(/[ \t]+/g, " ").replace(/ ([،,.!؟?])/g, "$1").trim();
 }
 
 const LATER_STATUSES = new Set(["Replied", "Meeting booked", "Referred", "Closed - no fit"]);
@@ -44,16 +51,11 @@ export function sentTracking(current: Tracking | undefined, sentAt: string): Tra
   return { ...tracking, status: LATER_STATUSES.has(tracking.status) ? tracking.status : "Message sent", dateSent: day };
 }
 
-export function unsentDrafts<T extends { key: string; text: string }>(drafts: T[], items: OutboxItem[]): T[] {
-  const sent = new Map(items.filter((i) => i.state === "sent").map((i) => [i.key, i.text]));
-  return drafts.filter((d) => sent.get(d.key) !== d.text.trim());
-}
-
-export function newCandidates(candidates: Candidate[], knownSlugs: Set<string>): Candidate[] {
+export function newCandidates(candidates: Candidate[], known: Set<string>): Candidate[] {
   const seen = new Set<string>();
   return candidates.filter((c) => {
     const id = c.memberId || c.slug;
-    if (!id || seen.has(id) || c.degree === "1st" || (c.slug && knownSlugs.has(c.slug))) return false;
+    if (!id || seen.has(id) || c.degree === "1st" || known.has(id) || known.has(canonicalSlug(c.slug))) return false;
     seen.add(id);
     return true;
   });

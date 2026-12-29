@@ -106,8 +106,8 @@ describe("generated text", () => {
     const extra = { jobTitle: "", jobLink: "" };
     const templates = new TemplateBuilder(profile());
     const plays = new PlayWriter(profile());
-    expect(templates.build("referral", invited, extra).en).not.toContain("always being helpful");
-    expect(templates.build("referral", spoke, extra).en).toContain("always being helpful");
+    expect(templates.build("referral", invited, extra).en).not.toContain("I hope you are doing well");
+    expect(templates.build("referral", spoke, extra).en).toContain("I hope you are doing well");
     expect(plays.build({ kind: "direct", person: invited, target: null, company: "Acme" }).ar).not.toContain("حكينا السابق");
     expect(plays.build({ kind: "direct", person: spoke, target: null, company: "Acme" }).ar).toContain("حكينا السابق");
   });

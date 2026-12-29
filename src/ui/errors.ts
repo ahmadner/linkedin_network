@@ -21,6 +21,7 @@ const MESSAGES: Array<[RegExp, string | ((m: RegExpExecArray) => string)]> = [
   [/security check/i, "LinkedIn طلب تحقق أمني. افتح linkedin.com وكمّل التحقق، وما تبعت إشي لمدة يوم."],
   [/too many requests/i, "LinkedIn بيقول في طلبات كثير. استنى يوم قبل ما تبعت مرة ثانية."],
   [/not signed in/i, "مش مسجّل دخول على LinkedIn بهاد المتصفح. سجّل دخول وجرّب مرة ثانية."],
+  [/did not confirm this send/i, "LinkedIn ما أكّد الإرسال، فممكن تكون وصلت. تأكد على LinkedIn قبل ما تبعت مرة ثانية."],
   [/stopped by you/i, "وقفتها إنت."],
   [/people search/i, "افتح صفحة بحث أشخاص على LinkedIn بهاد المتصفح أول."],
   [/send list is still running/i, "في قائمة إرسال لسا شغّالة. وقّفها أول."],
