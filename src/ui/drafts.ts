@@ -137,6 +137,7 @@ export async function designImage(ctx: Ctx, cfg: AiConfig, id: string, options: 
   if (!d) throw new Error("المسودة مش موجودة");
   const s = ctx.store.state;
   const settings = s.content.settings;
+  const wanted = settings.imageModel;
   let prompt = options.prompt?.trim() ?? "";
   let headline = "";
   if (!prompt) {
@@ -158,15 +159,15 @@ export async function designImage(ctx: Ctx, cfg: AiConfig, id: string, options: 
   const count = options.count ?? settings.imageCount;
   progress?.(count > 1 ? `رسم ${fmtNumber(count)} نسخ… ممكن تاخذ دقيقة` : "رسم الصورة… ممكن تاخذ دقيقة");
   const result = await generateImage(cfg, {
-    model: settings.imageModel,
+    model: wanted,
     prompt: finalImagePrompt(prompt, settings.imageStyle, settings.imageAspect, d.imageText, settings.brandColors),
     aspect: settings.imageAspect,
     quality: settings.imageQuality,
     count,
   });
   const ids = await saveImages(ctx, id, result.images.map((img) => base64Blob(img.b64, img.type)), { prompt, model: result.model, source: "ai" });
-  if (result.model !== settings.imageModel) ctx.store.update((st) => (st.content.settings.imageModel = result.model), { recompute: false, emit: false });
-  return { model: result.model, wanted: settings.imageModel, ids, headline };
+  if (result.model !== wanted) ctx.store.update((st) => (st.content.settings.imageModel = result.model), { recompute: false, emit: false });
+  return { model: result.model, wanted, ids, headline };
 }
 
 export function takenDates(ctx: Ctx): Set<string> {
@@ -202,14 +203,14 @@ export async function writeIdeas(ctx: Ctx, cfg: AiConfig, ideas: ContentIdea[], 
     progress(`انكتب ${fmtNumber(done)} من ${fmtNumber(ids.length)}`);
   }, cfg.signal);
   ctx.store.emit();
-  return batchResult(results, ids.length);
+  return batchResult(results, ids.length, cfg.model);
 }
 
-function batchResult(results: Array<PromiseSettledResult<unknown>>, total: number): BatchResult {
+function batchResult(results: Array<PromiseSettledResult<unknown>>, total: number, model: string): BatchResult {
   const failed = results.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
   const done = results.filter((r) => r.status === "fulfilled").length;
   const reason = failed[0]?.reason;
-  return { done, failed: total - done, firstError: reason ? aiErrorText(reason, "") : "" };
+  return { done, failed: total - done, firstError: reason ? aiErrorText(reason, model) : "" };
 }
 
 export function saveSeries(ctx: Ctx, plan: SeriesPlan, dates: string[]): ContentSeries {
@@ -236,20 +237,31 @@ export function saveSeries(ctx: Ctx, plan: SeriesPlan, dates: string[]): Content
 export async function writeSeries(ctx: Ctx, cfg: AiConfig, seriesId: string, withImages: boolean, progress: Progress): Promise<BatchResult> {
   const pending = seriesDrafts(ctx, seriesId).filter((d) => d.status === "idea" || !d.text.trim());
   const results: Array<PromiseSettledResult<unknown>> = [];
+  let images = withImages;
+  let imageError: unknown = null;
   for (const [i, d] of pending.entries()) {
     if (cfg.signal?.aborted) break;
     progress(`كتابة الجزء ${fmtNumber(d.seriesIndex)} (${fmtNumber(i + 1)} من ${fmtNumber(pending.length)})…`);
     try {
       await writeDraft(ctx, cfg, d.id);
-      if (withImages && (d.format === "image" || d.format === "text")) await designImage(ctx, cfg, d.id, { count: 1 }, progress);
       results.push({ status: "fulfilled", value: d.id });
     } catch (reason) {
       results.push({ status: "rejected", reason });
       if (cfg.signal?.aborted || isFatalError(reason)) break;
+      continue;
+    }
+    if (!images || (d.format !== "image" && d.format !== "text")) continue;
+    try {
+      await designImage(ctx, cfg, d.id, { count: 1 }, progress);
+    } catch (reason) {
+      if (cfg.signal?.aborted) break;
+      imageError ??= reason;
+      if (isFatalError(reason)) images = false;
     }
   }
   ctx.store.emit();
-  return batchResult(results, pending.length);
+  if (imageError) ctx.toast(`في صور ما زبطت، بس نصوص المنشورات محفوظة. ${aiErrorText(imageError, ctx.store.state.content.settings.imageModel)}`, "error");
+  return batchResult(results, pending.length, cfg.model);
 }
 
 export interface AutopilotOptions {
@@ -279,7 +291,16 @@ export async function autopilot(ctx: Ctx, cfg: AiConfig, options: AutopilotOptio
   }
   const draft = addDraft(ctx, ideaDraft(idea));
   progress("كتابة المنشور…");
-  await writeDraft(ctx, cfg, draft.id, { progress });
+  try {
+    await writeDraft(ctx, cfg, draft.id, { progress });
+  } catch (error) {
+    if (options.topic.trim()) {
+      ctx.store.update((st) => {
+        st.content.drafts = st.content.drafts.filter((d) => d.id !== draft.id);
+      }, { recompute: false, emit: false });
+    }
+    throw error;
+  }
   let imageError = "";
   const current = findDraft(ctx, draft.id);
   if (options.image && current && (current.format === "image" || current.format === "text")) {
