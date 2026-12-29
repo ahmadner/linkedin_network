@@ -5,8 +5,8 @@ import { AGE_BANDS, buildInsights, FUNNEL_BENCHMARK, type AgeBand, type Bottlene
 import { GAP_KIND_LABEL, GAP_LEVEL_LABEL, type Gap } from "../../core/opportunities";
 import type { Contact } from "../../core/types";
 import { barFill, columnChart, lineChart } from "../charts";
-import { ago, avatar, badge, linkedinLinks, type Ctx } from "../context";
-import { fmtNumber, h } from "../dom";
+import { ago, avatar, badge, lastDataAt, linkedinLinks, type Ctx } from "../context";
+import { fmtDateTime, fmtNumber, h } from "../dom";
 import { icon, type IconName } from "../icons";
 import { openContact, showContacts, type Preset } from "./contacts";
 
@@ -386,7 +386,7 @@ export function renderHome(ctx: Ctx): HTMLElement {
     drafts: state.content.drafts,
     postsPerWeek: state.content.settings.postsPerWeek,
     profile: state.profile,
-    dataAt: state.dataset.sync.lastSyncAt || state.dataset.importMeta.exportImportedAt,
+    dataAt: fmtDateTime(lastDataAt(state.dataset)),
     today: todayIso(),
     analyses: state.ai.analyses,
     inbox: state.inbox,
