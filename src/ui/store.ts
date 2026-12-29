@@ -21,6 +21,7 @@ export class Store {
   private readonly listeners = new Set<Listener>();
   private readonly saved = new Map<StatePart, unknown>();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private saving: Promise<void> = Promise.resolve();
   private emitPending = false;
   private channel: BroadcastChannel | null = null;
   loadError = "";
@@ -113,9 +114,10 @@ export class Store {
     for (const listener of this.listeners) listener();
   }
 
-  flush(): Promise<void> {
-    if (this.timer === undefined && !this.saveError) return Promise.resolve();
-    return this.save();
+  async flush(): Promise<boolean> {
+    if (this.timer !== undefined || this.saveError) this.saving = this.save();
+    await this.saving;
+    return !this.saveError && !this.loadError;
   }
 
   private connect(): void {
@@ -130,7 +132,9 @@ export class Store {
 
   private persist(): void {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.save(), SAVE_DELAY_MS);
+    this.timer = setTimeout(() => {
+      this.saving = this.save();
+    }, SAVE_DELAY_MS);
   }
 
   private token(part: StatePart): unknown {
