@@ -1,4 +1,6 @@
 import { FUNCTION_LABELS, INDUSTRY_LABELS, SENIORITY_LABELS } from "../core/classify";
+import { localDay } from "../core/dates";
+import { greetingName } from "../core/text";
 import { clip } from "../core/messages";
 import { asRecord, asString, asStringList } from "../core/profile";
 import { TEMPLATE_PURPOSE, type TemplateExtra, type TemplateId } from "../core/templates";
@@ -59,7 +61,7 @@ export function myFacts(profile: Profile): Record<string, unknown> {
 }
 
 function conversationExcerpt(history: StoredMessage[]): Array<Record<string, string>> {
-  return history.slice(-6).map((m) => ({ from: m.outgoing ? "me" : "them", date: m.at.slice(0, 10), text: hidePrivate(m.content).slice(0, 400) }));
+  return history.slice(-6).map((m) => ({ from: m.outgoing ? "me" : "them", date: localDay(m.at), text: hidePrivate(m.content).slice(0, 400) }));
 }
 
 export async function generateMessages(contact: Contact, profile: Profile, history: StoredMessage[], cfg: AiConfig): Promise<AiMessage> {
@@ -153,7 +155,7 @@ export async function generateTemplate(contact: Contact, profile: Profile, histo
 const ANALYZE_SYSTEM = [
   NAME_RULE,
   OTHERS_TEXT_RULE,
-  "You read a LinkedIn conversation between the user (\"me\") and one contact (\"them\"), oldest message first, and judge where it stands for the user's goal.",
+  "You read a LinkedIn conversation between the user (\"me\") and one contact (\"them\"), oldest message first. In a group chat, from holds the first name of the member who wrote the message. Read it and judge where it stands for the user's goal.",
   `Pick stage from: ${STAGES.join(", ")}. waiting_me means they wrote last and expect an answer; waiting_them means the user wrote last; opportunity means a job, referral, interview or meeting is on the table; gone_cold means no activity for a long time without closure.`,
   `Pick tone from: ${TONES.join(", ")}, judging how the contact feels about the user.`,
   "summary_ar: two short sentences in natural Levantine (Jordanian) Arabic on what was discussed and where it stopped. next_step_ar: one concrete next step in the same Arabic.",
@@ -166,24 +168,26 @@ export type ConversationPartner = Pick<Contact, "greetingName" | "positionPrimar
 export async function analyzeConversation(contact: ConversationPartner, profile: Profile, history: StoredMessage[], cfg: AiConfig, today: string): Promise<ConversationAnalysis> {
   if (history.length === 0) throw new Error("There is no conversation with this contact");
   const limit = profile.messaging.message_char_limit;
+  const group = history.some((m) => m.to.length > 1);
   const input = {
     today,
     goal: profile.targeting.goal,
     me: myFacts(profile),
     them: { first_name: contact.greetingName, role: roleOf(contact), company: contact.companyClean },
-    conversation: history.slice(-ANALYZED_MESSAGES).map((m) => ({ from: m.outgoing ? "me" : "them", date: m.at.slice(0, 10), text: hidePrivate(m.content).slice(0, 600) })),
+    conversation: history.slice(-ANALYZED_MESSAGES).map((m) => ({ from: m.outgoing ? "me" : (group && greetingName("", m.from.name)) || "them", date: localDay(m.at), text: hidePrivate(m.content).slice(0, 600) })),
   };
   const { data, model } = await chatJson(cfg, ANALYZE_SYSTEM, JSON.stringify(input));
   const raw = asRecord(data);
   const stage = asString(raw.stage, 40) as ConversationStage;
   const tone = asString(raw.tone, 40) as ConversationTone;
   const last = history[history.length - 1]!;
+  const waiting: ConversationStage = last.outgoing ? "waiting_them" : "waiting_me";
   const result: ConversationAnalysis = {
     model,
     generatedAt: new Date().toISOString(),
     messageCount: history.length,
     lastMessageAt: last.at,
-    stage: STAGES.includes(stage) ? stage : last.outgoing ? "waiting_them" : "waiting_me",
+    stage: STAGES.includes(stage) && stage !== "waiting_me" && stage !== "waiting_them" ? stage : waiting,
     tone: TONES.includes(tone) ? tone : "neutral",
     summary_ar: asString(raw.summary_ar, 800).trim(),
     next_step_ar: asString(raw.next_step_ar, 400).trim(),
