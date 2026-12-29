@@ -1,12 +1,11 @@
 import type { Draft, Post } from "./content";
-import { daysBetween } from "./dates";
+import { daysBetween, localDay, shiftDay } from "./dates";
 import { awaitingMe, REPLIED_STATUSES, SENT_STATUSES } from "./history";
 import { conversations, partyKey } from "./inbox";
 import type { InboxOverride } from "./inbox";
-import { networkGaps, opportunitySignals, suggestPeople, type Gap, type PersonSuggestion } from "./opportunities";
+import { followUpDue, networkGaps, opportunitySignals, suggestPeople, worthStarting, type Gap, type PersonSuggestion } from "./opportunities";
 import type { Contact, ConversationAnalysis, Profile, StoredMessage } from "./types";
 
-const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 const WEEKS = 12;
 const MONTHS = 12;
@@ -46,6 +45,11 @@ export interface WeekPoint {
   messaged: number;
   heard: number;
   posts: number;
+}
+
+export interface Suggested {
+  total: number;
+  top: PersonSuggestion[];
 }
 
 export interface Activity {
@@ -144,15 +148,11 @@ export interface Insights {
   funnel: Funnel;
   content: ContentPulse;
   coverage: Coverage;
-  followUps: PersonSuggestion[];
-  starts: PersonSuggestion[];
+  followUps: Suggested;
+  starts: Suggested;
   opportunities: number;
   dataAgeDays: number | null;
   steps: Step[];
-}
-
-function shift(day: string, days: number): string {
-  return new Date(Date.parse(day) + days * DAY_MS).toISOString().slice(0, 10);
 }
 
 function inRange(day: string, from: string, to: string): boolean {
@@ -182,38 +182,65 @@ export function ageBand(days: number): AgeBand {
   return "90+";
 }
 
-export function weeklyPulse(messages: StoredMessage[], posts: Post[], today: string, weeks = WEEKS): WeekPoint[] {
+export function repliesDue(c: Contact): boolean {
+  return awaitingMe(c) && c.daysSinceContact !== null && c.daysSinceContact <= FRESH_DAYS;
+}
+
+export function repliesStale(c: Contact): boolean {
+  return awaitingMe(c) && !repliesDue(c);
+}
+
+export function joinedRecently(c: Contact, today: string): boolean {
+  return c.connectedDate !== null && inRange(c.connectedDate, shiftDay(today, -30), today);
+}
+
+function isTargeted(c: Contact): boolean {
+  return c.fitBucket === "A" || c.fitBucket === "B";
+}
+
+export function publishedPosts(posts: Post[], drafts: Draft[]): Array<Pick<Post, "at">> {
+  const open = posts.map((p) => localDay(p.at)).filter(Boolean);
+  const unsynced = drafts.filter((d) => d.status === "published" && d.publishedAt).filter((d) => {
+    const day = localDay(d.publishedAt);
+    const match = open.findIndex((other) => Math.abs(daysBetween(other, day)) <= 1);
+    if (match >= 0) open.splice(match, 1);
+    return match < 0;
+  });
+  return [...posts, ...unsynced.map((d) => ({ at: d.publishedAt }))];
+}
+
+export function weeklyPulse(messages: StoredMessage[], posts: Array<Pick<Post, "at">>, today: string, weeks = WEEKS): WeekPoint[] {
   const points: WeekPoint[] = [];
   const index = new Map<string, number>();
   for (let i = 0; i < weeks; i += 1) {
-    const end = shift(today, -7 * (weeks - 1 - i));
-    const start = shift(end, -6);
-    for (let d = 0; d < 7; d += 1) index.set(shift(start, d), i);
+    const end = shiftDay(today, -7 * (weeks - 1 - i));
+    const start = shiftDay(end, -6);
+    for (let d = 0; d < 7; d += 1) index.set(shiftDay(start, d), i);
     points.push({ start, end, messaged: 0, heard: 0, posts: 0 });
   }
   const messaged = points.map(() => new Set<string>());
   const heard = points.map(() => new Set<string>());
   for (const m of messages) {
-    const i = index.get(m.at.slice(0, 10));
+    const i = index.get(localDay(m.at));
     if (i === undefined) continue;
     if (m.outgoing) for (const p of m.to) messaged[i]!.add(partyKey(p));
     else heard[i]!.add(partyKey(m.from));
   }
   for (const p of posts) {
-    const i = index.get(p.at.slice(0, 10));
+    const i = index.get(localDay(p.at));
     if (i !== undefined) points[i]!.posts += 1;
   }
   return points.map((p, i) => ({ ...p, messaged: messaged[i]!.size, heard: heard[i]!.size }));
 }
 
 export function recentActivity(messages: StoredMessage[], today: string, days = ACTIVITY_DAYS): Activity {
-  const from = shift(today, -days);
-  const previousFrom = shift(from, -days);
+  const from = shiftDay(today, -days);
+  const previousFrom = shiftDay(from, -days);
   const messaged = new Set<string>();
   const heard = new Set<string>();
   const previous = new Set<string>();
   for (const m of messages) {
-    const day = m.at.slice(0, 10);
+    const day = localDay(m.at);
     const now = inRange(day, from, today);
     if (!now && !(m.outgoing && inRange(day, previousFrom, from))) continue;
     if (!m.outgoing) heard.add(partyKey(m.from));
@@ -223,15 +250,15 @@ export function recentActivity(messages: StoredMessage[], today: string, days = 
 }
 
 export function replyRate(messages: StoredMessage[], today: string, days = WINDOW): ReplyRate {
-  const end = shift(today, -SETTLE_DAYS);
-  const start = shift(end, -days);
-  const previousStart = shift(start, -days);
+  const end = shiftDay(today, -SETTLE_DAYS);
+  const start = shiftDay(end, -days);
+  const previousStart = shiftDay(start, -days);
   const current = { started: 0, replied: 0, hours: [] as number[] };
   const previous = { started: 0, replied: 0 };
   for (const conv of conversations(messages)) {
     const first = conv.items[0]?.message;
     if (!first?.outgoing) continue;
-    const day = first.at.slice(0, 10);
+    const day = localDay(first.at);
     const answer = conv.items.find((item) => !item.message.outgoing)?.message;
     if (inRange(day, start, end)) {
       current.started += 1;
@@ -256,8 +283,8 @@ export function replyRate(messages: StoredMessage[], today: string, days = WINDO
 }
 
 export function replySpeed(messages: StoredMessage[], today: string, days = WINDOW): ReplySpeed {
-  const start = shift(today, -days);
-  const previousStart = shift(start, -days);
+  const start = shiftDay(today, -days);
+  const previousStart = shiftDay(start, -days);
   const current: number[] = [];
   const previous: number[] = [];
   for (const conv of conversations(messages)) {
@@ -269,7 +296,7 @@ export function replySpeed(messages: StoredMessage[], today: string, days = WIND
       }
       if (!waitingSince) continue;
       const hours = (Date.parse(message.at) - Date.parse(waitingSince)) / HOUR_MS;
-      const day = waitingSince.slice(0, 10);
+      const day = localDay(waitingSince);
       if (Number.isFinite(hours) && hours >= 0) {
         if (inRange(day, start, today)) current.push(hours);
         else if (inRange(day, previousStart, start)) previous.push(hours);
@@ -289,7 +316,7 @@ export function replyBacklog(contacts: Contact[]): Backlog {
     const row = bands.get(ageBand(days))!;
     row.count += 1;
     if (isImportant(c)) row.important += 1;
-    if (days <= FRESH_DAYS) fresh.push(c);
+    if (repliesDue(c)) fresh.push(c);
   }
   const queue = fresh.sort((a, b) => Number(isImportant(b)) - Number(isImportant(a)) || (a.daysSinceContact ?? 0) - (b.daysSinceContact ?? 0) || b.score - a.score);
   return {
@@ -312,24 +339,23 @@ export function networkGrowthSplit(contacts: Contact[], today: string, months = 
     cursor.setUTCMonth(cursor.getUTCMonth() + 1);
   }
   const byMonth = new Map<string, GrowthMonth>(keys.map((month) => [month, { month, targeted: 0, other: 0 }]));
-  const last30From = shift(today, -30);
-  const previous30From = shift(today, -60);
+  const previous30From = shiftDay(today, -60);
   let last30 = 0;
   let previous30 = 0;
   let targeted30 = 0;
   for (const c of contacts) {
     const day = c.connectedDate;
     if (!day) continue;
-    const targeted = c.bucket === "A" || c.bucket === "B";
+    const targeted = isTargeted(c);
     const row = byMonth.get(day.slice(0, 7));
     if (row) {
       if (targeted) row.targeted += 1;
       else row.other += 1;
     }
-    if (inRange(day, last30From, today)) {
+    if (joinedRecently(c, today)) {
       last30 += 1;
       if (targeted) targeted30 += 1;
-    } else if (inRange(day, previous30From, last30From)) previous30 += 1;
+    } else if (inRange(day, previous30From, shiftDay(today, -30))) previous30 += 1;
   }
   return { last30, previous30, targeted30, months: [...byMonth.values()] };
 }
@@ -343,7 +369,7 @@ export function outreachFunnel(contacts: Contact[]): Funnel {
   for (const c of contacts) {
     const status = c.tracking.status;
     if (CONVERTED_STATUSES.has(status)) tracked = true;
-    if (c.bucket !== "A" && c.bucket !== "B") continue;
+    if (!isTargeted(c)) continue;
     priority += 1;
     if (c.history.sentByMe === 0 && !SENT_STATUSES.has(status)) continue;
     contacted += 1;
@@ -370,14 +396,14 @@ export function outreachFunnel(contacts: Contact[]): Funnel {
   };
 }
 
-export function contentPulse(posts: Post[], drafts: Draft[], postsPerWeek: number, today: string): ContentPulse {
-  const last30From = shift(today, -30);
-  const previous30From = shift(today, -60);
+export function contentPulse(posts: Array<Pick<Post, "at">>, drafts: Draft[], postsPerWeek: number, today: string): ContentPulse {
+  const last30From = shiftDay(today, -30);
+  const previous30From = shiftDay(today, -60);
   let last30 = 0;
   let previous30 = 0;
   let latest = "";
   for (const p of posts) {
-    const day = p.at.slice(0, 10);
+    const day = localDay(p.at);
     if (!day) continue;
     if (day > latest && day <= today) latest = day;
     if (inRange(day, last30From, today)) last30 += 1;
@@ -425,32 +451,36 @@ export function nextSteps(i: Omit<Insights, "steps">, profile: Profile): Step[] 
   add("reply", i.backlog.freshImportant > 0 ? 100 : 85, i.backlog.fresh);
   add("post_due", 90, i.content.due);
   if (i.dataAgeDays !== null && i.dataAgeDays >= STALE_DATA_DAYS) add("sync", Math.min(92, 60 + i.dataAgeDays), i.dataAgeDays);
-  add("follow_up", 70, i.followUps.length);
+  add("follow_up", 70, i.followUps.total);
   if (postingBehind(i.content)) add("post", 60, Math.max(1, i.content.target30 - i.content.last30));
   if (i.coverage.none > 0) add("gap", 50, i.coverage.none);
   else add("gap", 35, i.coverage.weak);
-  add("start", 45, i.starts.length);
+  add("start", 45, i.starts.total);
   add("close_stale", 25, i.backlog.stale);
   return steps.sort((a, b) => b.priority - a.priority || b.count - a.count);
 }
 
 export function buildInsights(input: InsightInput): Insights {
   const { contacts, messages, posts, drafts, postsPerWeek, profile, dataAt, today, analyses = {}, inbox = {} } = input;
-  const suggestions = suggestPeople(contacts.filter((c) => !awaitingMe(c)), contacts.length);
+  const published = publishedPosts(posts, drafts);
+  const suggest = (test: (c: Contact) => boolean): Suggested => {
+    const people = contacts.filter(test);
+    return { total: people.length, top: suggestPeople(people) };
+  };
   const base: Omit<Insights, "steps"> = {
-    weeks: weeklyPulse(messages, posts, today),
+    weeks: weeklyPulse(messages, published, today),
     activity: recentActivity(messages, today),
     replies: replyRate(messages, today),
     speed: replySpeed(messages, today),
     backlog: replyBacklog(contacts),
     growth: networkGrowthSplit(contacts, today),
     funnel: outreachFunnel(contacts),
-    content: contentPulse(posts, drafts, postsPerWeek, today),
+    content: contentPulse(published, drafts, postsPerWeek, today),
     coverage: targetCoverage(contacts, profile, today),
-    followUps: suggestions.filter((s) => s.action === "follow_up"),
-    starts: suggestions.filter((s) => s.action === "start" || s.action === "reconnect"),
+    followUps: suggest(followUpDue),
+    starts: suggest(worthStarting),
     opportunities: opportunitySignals({ contacts, messages, analyses, inbox, today }).length,
-    dataAgeDays: dataAt ? Math.max(0, daysBetween(dataAt.slice(0, 10), today)) : null,
+    dataAgeDays: dataAt ? Math.max(0, daysBetween(localDay(dataAt), today)) : null,
   };
   return { ...base, steps: nextSteps(base, profile) };
 }

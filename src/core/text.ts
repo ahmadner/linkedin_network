@@ -17,7 +17,7 @@ const BANNER_RE = new RegExp(
   "gi",
 );
 
-const COMPANY_SUFFIXES = [
+const LEGACY_SUFFIXES = [
   "incorporated", "corporation", "limited", "holdings", "holding", "inc", "corp", "co", "llc",
   "l.l.c", "ltd", "plc", "gmbh", "ag", "sa", "s.a", "sas", "sarl", "s.a.r.l", "bv", "b.v", "nv",
   "n.v", "oy", "ab", "as", "aps", "pty", "pvt", "private", "llp", "lp", "pllc", "wll", "w.l.l",
@@ -25,18 +25,42 @@ const COMPANY_SUFFIXES = [
   "kk", "k.k", "ou", "doo", "sp z o o", "sp. z o.o", "ug", "kg", "e.v", "trust", "group",
 ].sort((a, b) => b.length - a.length);
 
+const COMPANY_SUFFIXES = new Set([
+  "incorporated", "corporation", "limited", "holdings", "holding", "inc", "corp", "co", "company", "llc", "ltd", "plc",
+  "gmbh", "ag", "sa", "sas", "sarl", "bv", "nv", "oy", "ab", "as", "aps", "pty", "pvt", "private", "llp", "lp", "pllc",
+  "wll", "fzc", "fze", "jsc", "ojsc", "pjsc", "psc", "psjc", "spa", "srl", "kk", "ou", "doo", "ug", "kg", "ev", "trust", "group",
+  "ذمم", "شمم", "شمل", "معم", "محدوده", "المحدوده",
+]);
+const COMPANY_PREFIXES = new Set(["the", "شركه", "مجموعه"]);
+const DOMAIN_RE = /(?<=[\p{L}\p{N}]{2})\.(?:com|net|org|io|ai|app|me|jo|ae|sa)(?:\.[a-z]{2})?(?![\p{L}\p{N}])/gu;
+const ACRONYM_RE = /(?<![\p{L}\p{N}])(?:\p{L}\.)+\p{L}?(?![\p{L}\p{N}])/gu;
+
+const ARABIC_FREELANCE = new Set([
+  "عمل حر", "العمل الحر", "اعمال حره", "الاعمال الحره", "عمل خاص", "لحسابي الخاص", "فريلانسر", "فري لانسر", "فريلانس", "صاحب عمل حر",
+]);
+const ARABIC_NOT_A_COMPANY = new Set([
+  "لا يوجد", "بدون", "غير محدد", "بدون عمل", "باحث عن عمل", "باحثه عن عمل", "ابحث عن عمل", "عاطل عن العمل", "طالب", "طالبه", "متقاعد", "متقاعده", "المنزل",
+]);
+
+const FIELD_GUESS_RE = /^(?:ال)?(?:مجال|مجالات|تخصص|قطاع|قسم|اداره|تطوير|تصميم|تحليل|برمجه|تسويق|مبيعات|محاسبه|هندسه|كتابه|ترجمه|تدريس|تدريب|صناعه|ذكاء الاصطناعي|امن السيبراني|موارد البشريه|تجاره الالكترونيه|علاقات العامه|خدمه العملاء|جرافيك|مونتاج)(?:\s|$)/;
+const NOT_EMPLOYER_GUESSES = new Set([
+  "heart", "scale", "work", "home", "night", "large",
+  "الاردن", "عمان", "اربد", "الزرقاء", "السعوديه", "المملكه العربيه السعوديه", "الرياض", "جده", "الدمام", "الامارات", "دبي", "ابوظبي",
+  "الشارقه", "قطر", "الدوحه", "الكويت", "البحرين", "سلطنه عمان", "مسقط", "مصر", "القاهره", "الاسكندريه", "فلسطين", "غزه", "رام الله", "القدس",
+  "نابلس", "الخليل", "لبنان", "بيروت", "سوريا", "دمشق", "حلب", "العراق", "بغداد", "اليمن", "صنعاء", "ليبيا", "تونس", "الجزائر", "المغرب",
+  "السودان", "تركيا", "اسطنبول", "المانيا",
+].map(foldText));
+
 const NOT_A_COMPANY = new Set([
   "", "n/a", "na", "none", "nil", "self", "self employed", "selfemployed", "freelance",
   "freelancer", "independent", "independent contractor", "unemployed", "student",
   "looking for a job", "open to work", "retired", "home", "various", "confidential", "private",
   "stealth", "stealth startup", "tbd", "no company", "not applicable",
-  "لا يوجد", "بدون عمل", "باحث عن عمل", "باحثة عن عمل", "عاطل عن العمل", "متقاعد", "طالب", "طالبة",
 ]);
 
 const FREELANCE_MARKERS = new Set([
   "self", "self employed", "selfemployed", "freelance", "freelancer", "independent",
-  "independent contractor", "own business", "عمل حر", "العمل الحر", "أعمال حرة", "اعمال حرة", "الأعمال الحرة",
-  "فريلانسر", "فري لانسر", "فريلانس",
+  "independent contractor", "own business", "freelancing", "freelance work", "self employment", "selfemployment",
 ]);
 
 const EMAIL_RE = /^[^@\s]+@(?:[^@\s.]+\.)+[A-Za-z]{2,}$/;
@@ -79,6 +103,18 @@ export function stripChars(value: string, chars: string): string {
 export function stripJunk(value: string): string {
   const text = (value || "").normalize("NFKC").replace(ZERO_WIDTH_RE, "").replace(EMOJI_RE, " ");
   return collapseSpaces(text);
+}
+
+export function foldText(value: string): string {
+  return stripJunk(value)
+    .normalize("NFKD")
+    .replace(/[\p{M}ـء]/gu, "")
+    .toLowerCase()
+    .replace(/[ىی]/g, "ي")
+    .replace(/[ةۀەہ]/g, "ه")
+    .replace(/ک/g, "ك")
+    .replace(/[٠-٩۰-۹]/g, (d) => String(d.charCodeAt(0) & 15))
+    .replace(/(?<!\p{L})(عبد(?=\s+ال)|ابو(?=\s+\p{L}{2}))\s+/gu, "$1");
 }
 
 export function nameKey(value: string): string {
@@ -134,33 +170,64 @@ export function cleanPosition(position: string): { clean: string; primary: strin
   return { clean: p, primary };
 }
 
-export function companyKey(value: string): string {
-  return cleanCompany(value).key;
+function tidyCompany(company: string): string {
+  const c = stripJunk(company).replace(BANNER_RE, "").replace(/\(\s*(?:formerly|ex|previously)[^)]*\)/gi, "").replace(HASHTAG_RE, "");
+  return stripChars(c.replace(/\s{2,}/g, " ").trim(), " .,-|•");
 }
 
-export function cleanCompany(company: string): CleanCompany {
-  let c = stripJunk(company).replace(BANNER_RE, "");
-  c = c.replace(/\(\s*(?:formerly|ex|previously)[^)]*\)/gi, "").replace(HASHTAG_RE, "");
-  c = stripChars(c.replace(/\s{2,}/g, " ").trim(), " .,-|•");
+function latinProbe(company: string): string {
+  return collapseSpaces(company.toLowerCase().replace(/[^a-z؀-ۿ ]/g, ""));
+}
 
-  const probe = collapseSpaces(c.toLowerCase().replace(/[^a-z؀-ۿ ]/g, ""));
-  let kind: CompanyKind = "company";
-  if (FREELANCE_MARKERS.has(probe)) kind = "freelance";
-  else if (!probe || NOT_A_COMPANY.has(probe)) kind = "none";
-
+export function legacyCompanyKey(company: string): string {
+  const probe = latinProbe(tidyCompany(company));
   let key = probe;
   let changed = true;
   while (changed && key) {
     changed = false;
-    for (const suffix of COMPANY_SUFFIXES) {
+    for (const suffix of LEGACY_SUFFIXES) {
       if (key.endsWith(" " + suffix)) {
         key = key.slice(0, -(suffix.length + 1)).trim();
         changed = true;
       }
     }
   }
-  key = collapseSpaces(key) || probe;
-  return { clean: c, key, kind };
+  return collapseSpaces(key) || probe;
+}
+
+export function companyKey(company: string): string {
+  const words = foldText(tidyCompany(company))
+    .replace(/^(?:https?:\/\/)?(?:www\.)?/, "")
+    .replace(DOMAIN_RE, " ")
+    .replace(ACRONYM_RE, (m) => m.replace(/\./g, ""))
+    .replace(/['’`]/g, "")
+    .replace(/&/g, " and ")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+  let start = 0;
+  let end = words.length;
+  while (end - start > 1 && COMPANY_SUFFIXES.has(words[end - 1]!)) end -= 1;
+  while (end - start > 1 && COMPANY_PREFIXES.has(words[start]!)) start += 1;
+  return words.slice(start, end).join(" ");
+}
+
+function companyKind(company: string, key: string): CompanyKind {
+  const probe = latinProbe(company);
+  const folded = foldText(company);
+  if (FREELANCE_MARKERS.has(probe) || ARABIC_FREELANCE.has(folded)) return "freelance";
+  if (!/\p{L}/u.test(key) || (probe && NOT_A_COMPANY.has(probe)) || ARABIC_NOT_A_COMPANY.has(folded)) return "none";
+  return "company";
+}
+
+export function cleanCompany(company: string): CleanCompany {
+  const clean = tidyCompany(company);
+  const key = companyKey(clean);
+  return { clean, key, kind: companyKind(clean, key) };
+}
+
+export function isWrongGuess(guess: string): boolean {
+  const folded = foldText(guess);
+  return FIELD_GUESS_RE.test(folded) || NOT_EMPLOYER_GUESSES.has(folded);
 }
 
 export interface CurrentCompany extends CleanCompany {
@@ -169,11 +236,19 @@ export interface CurrentCompany extends CleanCompany {
   keys: string[];
 }
 
-export function currentCompany(headline: string, listed: string[] = []): CurrentCompany {
-  const own = { raw: headline, ...cleanCompany(headline) };
-  const jobs = listed.map((raw) => ({ raw, ...cleanCompany(raw) }));
+export function holdsWords(a: string, b: string): boolean {
+  return ` ${a} `.includes(` ${b} `);
+}
+
+export function currentCompany(headline: string, listed: string[] = [], keyOf: (name: string) => string = companyKey): CurrentCompany {
+  const read = (raw: string) => {
+    const company = cleanCompany(raw);
+    return { raw, ...company, key: company.kind === "company" ? keyOf(company.clean) : company.key };
+  };
+  const own = read(headline);
+  const jobs = listed.map(read);
   const employers = jobs.filter((j) => j.kind === "company");
-  const same = own.kind === "company" ? employers.find((j) => j.key.includes(own.key) || own.key.includes(j.key)) : undefined;
+  const same = own.kind === "company" ? employers.find((j) => j.key === own.key) ?? employers.find((j) => holdsWords(j.key, own.key) || holdsWords(own.key, j.key)) : undefined;
   const main = same ?? employers[0] ?? (own.kind === "none" ? jobs.find((j) => j.kind === "freelance") : undefined) ?? own;
   const byKey = new Map<string, string>();
   for (const job of employers.length > 0 ? [main, ...employers] : [main]) if (job.kind === "company" && !byKey.has(job.key)) byKey.set(job.key, job.clean);

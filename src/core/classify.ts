@@ -169,6 +169,7 @@ const KNOWN_COMPANY_INDUSTRY: Record<string, string> = {
   maersk: "Logistics & Transport", aramex: "Logistics & Transport", dhl: "Logistics & Transport",
   zain: "Telecom", orange: "Telecom", umniah: "Telecom", stc: "Telecom", etisalat: "Telecom",
   ooredoo: "Telecom", vodafone: "Telecom",
+  mostaql: "Software & IT Services", khamsat: "Software & IT Services", hsoub: "Software & IT Services",
 };
 
 const FUNCTION_INDUSTRY_HINT: Record<string, string> = {

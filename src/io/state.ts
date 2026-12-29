@@ -2,6 +2,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { parse, stringify } from "yaml";
 import { chatModelId, DEFAULT_MODEL } from "../ai/openai";
 import { emptyDataset, MAX_COMPANIES, repairMessages, sanitizePhotos } from "../core/dataset";
+import { todayIso } from "../core/dates";
 import { emptyContent, sanitizeContent, type ContentState } from "../core/content";
 import { STAGES, TONES } from "../core/conversation";
 import { sanitizeInbox, type InboxOverride } from "../core/inbox";
@@ -282,7 +283,11 @@ function recordOf<T>(v: unknown, fn: (x: unknown) => T | null): Record<string, T
 function readYaml(files: Record<string, Uint8Array>, name: string): unknown {
   const bytes = files[name];
   if (!bytes) return undefined;
-  return parse(strFromU8(bytes), { maxAliasCount: MAX_ALIASES, uniqueKeys: false });
+  try {
+    return parse(strFromU8(bytes), { maxAliasCount: MAX_ALIASES, uniqueKeys: false });
+  } catch {
+    throw new Error(`This state file is damaged (${name} could not be read).`);
+  }
 }
 
 interface Sections {
@@ -415,5 +420,5 @@ function sanitizeState(sections: Sections): AppState {
 }
 
 export function stateFileName(): string {
-  return `linkedin-network-state-${new Date().toISOString().slice(0, 10)}.zip`;
+  return `linkedin-network-state-${todayIso()}.zip`;
 }

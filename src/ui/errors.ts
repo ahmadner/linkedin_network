@@ -53,6 +53,7 @@ const MESSAGES: Array<[RegExp, string | ((m: RegExpExecArray) => string)]> = [
   [/quotaexceeded|quota.*exceeded/i, "المساحة المتاحة بالمتصفح خلصت. نزّل ملف حفظ وامسح الصور القديمة."],
   [/indexeddb|backing store/i, "المتصفح ما قدر يفتح مكان الحفظ. تأكد إنه في مساحة فاضية عالجهاز وإنك مش بوضع التصفح الخاص، وجرّب مرة ثانية."],
   [/did not accept the messages request/i, "LinkedIn ما قبل طلب قراءة الرسائل. جرّب بعد شوي."],
+  [/state file is damaged/i, "ملف الحفظ هاد خربان وما قدرت أقرأه. بياناتك الحالية ما تغيّرت. جرّب ملف حفظ ثاني."],
   [/invalid zip data|unexpected eof/i, "ملف الـ zip خربان أو ما اكتمل تنزيله. نزّله مرة ثانية وجرّب."],
   [/background task (crashed|failed)/i, "ما قدرت أكمّل تجهيز الملف. جرّب مرة ثانية."],
   [/failed to fetch|networkerror|load failed/i, "ما في اتصال بالإنترنت أو الخدمة مش متاحة هلأ. جرّب مرة ثانية."],

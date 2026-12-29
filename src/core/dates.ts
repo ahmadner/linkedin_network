@@ -57,8 +57,11 @@ export function parseDate(value: string, dayFirst = true): string | null {
 }
 
 export function todayIso(): string {
-  const now = new Date();
-  return iso(now.getFullYear(), now.getMonth() + 1, now.getDate()) ?? now.toISOString().slice(0, 10);
+  return localDay(new Date().toISOString());
+}
+
+export function shiftDay(day: string, days: number): string {
+  return new Date(Date.parse(day) + days * DAY_MS).toISOString().slice(0, 10);
 }
 
 export function localDay(at: string): string {

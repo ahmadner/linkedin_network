@@ -187,10 +187,6 @@ export function clip(text: string, max: number): string {
   return text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
 }
 
-export function searchFold(text: string): string {
-  return text.normalize("NFKD").replace(/[\p{M}ـ]/gu, "").toLowerCase().replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/\s+/g, " ").trim();
-}
-
 export function emptyContent(): ContentState {
   return {
     posts: [],

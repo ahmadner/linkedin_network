@@ -1,3 +1,4 @@
+import { companyIndex } from "./companies";
 import { classifyFunction, classifyIndustry, classifySeniority, isDecisionMaker, isRecruiter, SENIORITY_RANK, type Seniority } from "./classify";
 import { contactSlugs } from "./conversations";
 import { daysBetween, parseDate } from "./dates";
@@ -5,7 +6,7 @@ import { hasMessageData, HistoryIndex, contactedBefore, logEvents, outreachMode,
 import { ARCHETYPE_LABEL, MessageBuilder, MODE_LABEL, pickArchetype, profileGaps } from "./messages";
 import { prepareTargeting, scoreContact } from "./scoring";
 import { manualDirections, type InboxOverride } from "./inbox";
-import { cleanCompany, cleanEmail, cleanPersonName, cleanPosition, cleanProfileUrl, countryFromSlug, currentCompany, greetingName, nameKey, personKey, profileKey } from "./text";
+import { cleanEmail, cleanPersonName, cleanPosition, cleanProfileUrl, countryFromSlug, currentCompany, greetingName, isWrongGuess, legacyCompanyKey, nameKey, personKey, profileKey } from "./text";
 import type {
   AiClassification, AiMessage, Analysis, CompanyRow, Contact, Dataset, LogEntry, Profile, RawConnection, Tracking,
 } from "./types";
@@ -42,13 +43,17 @@ function isResolved(issue: string, r: RawConnection): boolean {
   return field !== undefined && r[field] !== "";
 }
 
+function statedCompany(r: RawConnection): string {
+  return r.origin === "linkedin" && isWrongGuess(r.company) ? "" : r.company;
+}
+
 function completeness(r: RawConnection): number {
   return MERGE_FIELDS.reduce((n, f) => n + (r[f] ? 1 : 0), 0);
 }
 
 function nameId(r: RawConnection): string {
   const key = nameKey(cleanPersonName(r.firstName, r.lastName).full);
-  return key ? `name:${key}|${cleanCompany(r.company).key}` : "";
+  return key ? `name:${key}|${legacyCompanyKey(r.company)}` : "";
 }
 
 export function contactKey(r: RawConnection): string {
@@ -166,18 +171,20 @@ function applyAiLabel<T extends string>(current: T, ai: string | undefined, allo
 }
 
 export function analyze(input: AnalysisInput): Analysis {
-  const { dataset, profile, overrides, today } = input;
-  const prepared = prepareTargeting(profile.targeting);
+  const { dataset, profile, today } = input;
   const builder = new MessageBuilder(profile);
   const { records: people, removed } = dedupe(dataset.connections);
   const saved = new Set([...Object.keys(input.tracking), ...Object.keys(input.aiMessages), ...Object.keys(input.aiClassifications), ...(input.savedIds ?? [])]);
   const records = keepSavedIds(people, saved);
   const messageData = hasMessageData(dataset);
+  const index = companyIndex(records.flatMap(({ record }) => [statedCompany(record), ...(record.companies ?? [])]));
+  const prepared = prepareTargeting(profile.targeting, index.keyOf);
+  const overrides = { ...input.overrides, ...Object.fromEntries(Object.entries(input.overrides).map(([name, label]) => [index.keyOf(name), label])) };
 
   const staged = records.map(({ id, aliases, record }) => {
     const name = cleanPersonName(record.firstName, record.lastName);
     const pos = cleanPosition(record.position);
-    const co = currentCompany(record.company, record.companies);
+    const co = currentCompany(statedCompany(record), record.companies, index.keyOf);
     const email = cleanEmail(record.email);
     const url = cleanProfileUrl(record.profileUrl);
     const ai = input.aiClassifications[id];
@@ -207,6 +214,7 @@ export function analyze(input: AnalysisInput): Analysis {
       companyRaw: co.raw,
       companies: co.names,
       companyKeys: co.keys,
+      companyAliases: co.keys.flatMap(index.namesOf),
       headlineCompany: record.company,
       companyKey: co.kind === "company" ? co.key : "",
       seniority: seniority.value,
@@ -225,12 +233,12 @@ export function analyze(input: AnalysisInput): Analysis {
   const counts = new Map<string, number>();
   for (const c of staged) for (const key of c.companyKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
 
-  const index = new HistoryIndex(dataset, logEvents(input.log));
+  const historyIndex = new HistoryIndex(dataset, logEvents(input.log));
   const manual = manualDirections(dataset.messages, input.inbox ?? {}, contactSlugs(dataset));
 
   const contacts: Contact[] = staged.map((c) => {
     const tracking = input.tracking[c.id];
-    const { history: tracked, matchedBy } = index.lookup(c.url.slug, c.name.full, tracking ? trackingEvents(c.url.slug, c.name.full, tracking) : []);
+    const { history: tracked, matchedBy } = historyIndex.lookup(c.url.slug, c.name.full, tracking ? trackingEvents(c.url.slug, c.name.full, tracking) : []);
     const direction = (c.url.slug ? manual.get(c.url.slug) : undefined) ?? manual.get(personKey(c.name.full));
     const history = direction ? { ...tracked, lastDirection: direction } : tracked;
     const { mode, advice, adviceAr } = outreachMode(history, today, messageData);
@@ -287,6 +295,7 @@ export function analyze(input: AnalysisInput): Analysis {
       companyRaw: c.companyRaw,
       companies: c.companies,
       companyKeys: c.companyKeys,
+      companyAliases: c.companyAliases,
       headlineCompany: c.headlineCompany,
       companyKey: c.companyKey,
       industry: c.industry,
@@ -316,6 +325,7 @@ export function analyze(input: AnalysisInput): Analysis {
       archetypeLabel: ARCHETYPE_LABEL[archetype],
       score: score.score,
       bucket: score.bucket,
+      fitBucket: score.fitBucket,
       scoreBreakdown: score.breakdown,
       tracking: tracking ?? newTracking(),
       ai: ai && ai.mode === mode ? ai : null,
@@ -329,7 +339,7 @@ export function analyze(input: AnalysisInput): Analysis {
   const meta = dataset.importMeta;
   return {
     contacts,
-    companies: aggregateCompanies(contacts, (name, key) => classifyIndustry(name, key, "", overrides).label),
+    companies: aggregateCompanies(contacts, (name, key) => classifyIndustry(name, key, "", overrides).label, index.namesOf),
     profileGaps: profileGaps(profile),
     quality: {
       sources: [meta.exportLabel, dataset.sync.lastSyncAt ? `LinkedIn sync ${dataset.sync.lastSyncAt}` : ""].filter(Boolean),
@@ -356,7 +366,7 @@ function mostCommon(values: string[]): string {
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
 }
 
-export function aggregateCompanies(contacts: Contact[], industryOf: (name: string, key: string) => string): CompanyRow[] {
+export function aggregateCompanies(contacts: Contact[], industryOf: (name: string, key: string) => string, aliasesOf: (key: string) => string[]): CompanyRow[] {
   const groups = new Map<string, Contact[]>();
   for (const c of contacts) {
     for (const key of c.companyKeys) {
@@ -375,7 +385,8 @@ export function aggregateCompanies(contacts: Contact[], industryOf: (name: strin
     rows.push({
       key,
       name,
-      industry: mainly.length > 0 ? mostCommon(mainly.map((m) => m.industry)) : industryOf(name, key),
+      aliases: aliasesOf(key),
+      industry: mostCommon(mainly.map((m) => m.industry).filter((i) => i !== "Unknown")) || industryOf(name, key),
       count: members.length,
       bestScore: Math.max(...members.map((m) => m.score)),
       avgScore: Math.round((members.reduce((s, m) => s + m.score, 0) / members.length) * 10) / 10,

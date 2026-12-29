@@ -2,7 +2,7 @@ import { textDir } from "../../core/conversation";
 import { conversationIndex } from "../../core/conversations";
 import { localDay, localStamp, localTime, todayIso } from "../../core/dates";
 import { activeOverride, conversations, CONVERSATION_STATUS_LABEL, CONVERSATION_STATUSES, MESSAGE_STATUS_LABEL, statusOf, type Conversation, type ConversationStatus, type InboxItem, type MessageStatus } from "../../core/inbox";
-import { searchKey } from "../../core/search";
+import { conversationMatches, searchTerms } from "../../core/search";
 import { greetingName, personKey } from "../../core/text";
 import type { Contact, Dataset, Party } from "../../core/types";
 import { INBOX_COLUMNS } from "../../io/excel";
@@ -79,18 +79,6 @@ export function contactFinder(contacts: Contact[], dataset: Dataset): Finder {
     const named = byName.get(personKey(person.name));
     return named && index.of(named).includes(conv.last) ? named : null;
   };
-}
-
-const searchKeys = new WeakMap<Conversation, string>();
-
-export function conversationMatches(conv: Conversation, query: string): boolean {
-  const raw = query.trim().toLowerCase();
-  if (!raw || conv.search.includes(raw)) return true;
-  const needle = searchKey(query);
-  if (!needle) return false;
-  let key = searchKeys.get(conv);
-  if (key === undefined) searchKeys.set(conv, key = searchKey(conv.search));
-  return key.includes(needle);
 }
 
 function openConv(key: string): void {
@@ -293,7 +281,8 @@ export function renderMessages(ctx: Ctx, rerender: () => void): HTMLElement {
   let filtered: Conversation[] = [];
 
   const draw = (): void => {
-    filtered = all.filter((c) => (!view.filter || statuses.get(c.key) === view.filter) && conversationMatches(c, view.q));
+    const terms = searchTerms(view.q);
+    filtered = all.filter((c) => (!view.filter || statuses.get(c.key) === view.filter) && conversationMatches(c, terms));
     summary.textContent = filtered.length === all.length ? `${fmtNumber(all.length)} محادثة` : `${fmtNumber(filtered.length)} من ${fmtNumber(all.length)} محادثة`;
     if (filtered.length === 0) {
       replace(listHost, h("li", { class: "empty-line" }, h("p", {}, all.length === 0 ? "ما في رسائل لسا. اعمل مزامنة أو ارفع ملف الـ Export." : "ما في محادثات بهالبحث أو الحالة.")));
