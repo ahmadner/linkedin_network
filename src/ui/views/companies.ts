@@ -1,10 +1,10 @@
 import type { CompanyRow, Contact } from "../../core/types";
-import { matchesTerms, searchKey, searchTerms } from "../../core/search";
+import { searchMatcher } from "../../core/search";
 import { COMPANY_COLUMNS } from "../../io/excel";
 import { avatar, badge, exportLinks, noData, type Ctx } from "../context";
 import { fmtNumber, h, replace } from "../dom";
 import { icon } from "../icons";
-import { openContact, searchContacts } from "./contacts";
+import { openContact, showCompany } from "./contacts";
 
 const PAGE_SIZE = 50;
 const view = { q: "", page: 0, recruiters: false };
@@ -12,21 +12,29 @@ const view = { q: "", page: 0, recruiters: false };
 function bestContacts(contacts: Contact[]): Map<string, Contact> {
   const best = new Map<string, Contact>();
   for (const c of contacts) {
-    if (!c.companyKey) continue;
-    const current = best.get(c.companyKey);
-    if (!current || c.score > current.score) best.set(c.companyKey, c);
+    for (const key of c.companyKeys) {
+      const current = best.get(key);
+      if (!current || c.score > current.score) best.set(key, c);
+    }
   }
   return best;
+}
+
+function memberNames(contacts: Contact[]): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const c of contacts) for (const key of c.companyKeys) names.set(key, `${names.get(key) ?? ""}\n${c.fullName}`);
+  return names;
 }
 
 export function renderCompanies(ctx: Ctx): HTMLElement {
   if (!ctx.store.hasData) return noData(ctx);
   const all = ctx.store.analysis.companies;
   const best = bestContacts(ctx.store.analysis.contacts);
+  const names = memberNames(ctx.store.analysis.contacts);
   const host = h("div", { class: "view" });
   const draw = (): void => {
-    const terms = searchTerms(view.q);
-    const list = all.filter((r) => (!view.recruiters || r.hasRecruiter) && (terms.length === 0 || matchesTerms(searchKey(`${r.name}\n${r.industry}`), terms)));
+    const found = searchMatcher(view.q);
+    const list = all.filter((r) => (!view.recruiters || r.hasRecruiter) && found(r.name, r.industry, names.get(r.key) ?? ""));
     const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
     view.page = Math.min(view.page, pages - 1);
     const entry = (r: CompanyRow): HTMLElement => {
@@ -41,7 +49,7 @@ export function renderCompanies(ctx: Ctx): HTMLElement {
         h("thead", {}, h("tr", {}, ["الشركة", "معارف", "أفضل مدخل", "Recruiter", "أصحاب قرار", "أعلى نقاط"].map((t) => h("th", {}, t)))),
         h("tbody", {}, list.slice(view.page * PAGE_SIZE, (view.page + 1) * PAGE_SIZE).map((r) => h("tr", {},
           h("td", {}, h("span", { class: "person-text" }, h("span", { class: "name", dir: "auto" }, r.name), h("span", { class: "sub" }, r.industry))),
-          h("td", {}, h("button", { type: "button", class: "link", title: "شوفهم بجهات الاتصال", onclick: () => searchContacts(ctx, r.name) }, fmtNumber(r.count))),
+          h("td", {}, h("button", { type: "button", class: "link", title: "شوفهم بجهات الاتصال", onclick: () => showCompany(ctx, r) }, fmtNumber(r.count))),
           h("td", {}, entry(r)),
           h("td", {}, r.hasRecruiter ? badge("في", "good") : badge("ما في")),
           h("td", {}, fmtNumber(r.decisionMakers)),
@@ -55,7 +63,7 @@ export function renderCompanies(ctx: Ctx): HTMLElement {
       ) : null,
     );
   };
-  const search = h("input", { type: "search", placeholder: "ابحث بالشركة أو القطاع", value: view.q, "aria-label": "بحث" });
+  const search = h("input", { type: "search", placeholder: "ابحث بالشركة أو القطاع أو اسم شخص", value: view.q, "aria-label": "بحث" });
   search.addEventListener("input", () => {
     view.q = search.value.trim();
     view.page = 0;

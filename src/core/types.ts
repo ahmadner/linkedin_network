@@ -255,6 +255,8 @@ export interface Contact extends MessageSet {
   companyClean: string;
   companyRaw: string;
   companies: string[];
+  companyKeys: string[];
+  headlineCompany: string;
   companyKey: string;
   industry: string;
   positionClean: string;

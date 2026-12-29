@@ -8,7 +8,7 @@ import { newTracking } from "../../core/pipeline";
 import { contactMatches, searchTerms } from "../../core/search";
 import { hasTag, normalizeTags, tagCounts } from "../../core/tags";
 import { TEMPLATE_IDS, TEMPLATE_LABEL, TEMPLATES_WITH_JOB, TemplateBuilder, type TemplateId } from "../../core/templates";
-import type { Contact, ConversationAnalysis, MessageSet, StoredMessage, Tracking } from "../../core/types";
+import type { CompanyRow, Contact, ConversationAnalysis, MessageSet, StoredMessage, Tracking } from "../../core/types";
 import { CONTACT_EXPORT_COLUMNS } from "../../io/excel";
 import { ago, avatar, awaitingMe, badge, exportLinks, linkedinLinks, MODE_AR, noData, runAi, STATUS_AR, statusBadge, STATUSES, type Ctx } from "../context";
 import { analysisSection, messageBlock, textDir } from "../analysis";
@@ -40,10 +40,13 @@ const SORTS: Array<[SortKey, string]> = [
   ["seniorityRank", "المستوى"],
 ];
 
+type CompanyFilter = Pick<CompanyRow, "key" | "name">;
+
 const REPLIED: Array<[string, string]> = [["", "—"], ["Yes", "نعم"], ["No", "لا"], ["Pending", "بانتظار"]];
 
 const view = {
   q: "",
+  company: null as CompanyFilter | null,
   preset: "" as Preset,
   bucket: "",
   mode: "",
@@ -85,6 +88,7 @@ function inPreset(c: Contact): boolean {
 
 function matches(c: Contact, analyses: Record<string, ConversationAnalysis>, terms: string[]): boolean {
   if (!inPreset(c)) return false;
+  if (view.company && !c.companyKeys.includes(view.company.key)) return false;
   if (view.bucket && c.bucket !== view.bucket) return false;
   if (view.mode && c.mode !== view.mode) return false;
   if (view.status && c.tracking.status !== view.status) return false;
@@ -357,8 +361,12 @@ export function openContact(ctx: Ctx, id: string): void {
   ctx.go("contacts");
 }
 
-export function showContacts(ctx: Ctx, preset: Preset, q = ""): void {
-  Object.assign(view, { preset, q, bucket: "", mode: "", status: "", fn: "", industry: "", tag: "", stage: "", page: 0, selected: "" });
+export function showCompany(ctx: Ctx, company: CompanyFilter): void {
+  showContacts(ctx, "", { key: company.key, name: company.name });
+}
+
+export function showContacts(ctx: Ctx, preset: Preset, company: CompanyFilter | null = null): void {
+  Object.assign(view, { preset, q: "", company, bucket: "", mode: "", status: "", fn: "", industry: "", tag: "", stage: "", page: 0, selected: "" });
   view.picked.clear();
   if (preset === "reply" || preset === "waiting") Object.assign(view, { sort: "daysSinceContact", desc: false });
   else Object.assign(view, { sort: "score", desc: true });
@@ -397,14 +405,16 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
     for (const id of view.picked) if (!visible.has(id)) view.picked.delete(id);
 
     const active = (Object.keys(filterNames) as FilterKey[]).filter((k) => view[k]);
-    replace(chipsHost, active.length === 0 && !view.q ? null : [
+    replace(chipsHost, active.length === 0 && !view.q && !view.company ? null : [
+      view.company ? h("span", { class: "chip" }, `الشركة: ${view.company.name}`,
+        h("button", { type: "button", class: "chip-x", "aria-label": "شيل فلتر الشركة", onclick: () => { view.company = null; view.page = 0; rerender(); } }, icon("close"))) : null,
       view.q ? h("span", { class: "chip" }, `بحث: ${view.q}`) : null,
       ...active.map((k) => {
         const [label, names] = filterNames[k];
         return h("span", { class: "chip" }, `${label}: ${names?.[view[k]] ?? view[k]}`,
           h("button", { type: "button", class: "chip-x", "aria-label": `شيل فلتر ${label}`, onclick: () => { view[k] = ""; view.page = 0; rerender(); } }, icon("close")));
       }),
-      h("button", { type: "button", class: "link", onclick: () => { for (const k of active) view[k] = ""; view.q = ""; view.page = 0; rerender(); } }, "امسح الفلاتر"),
+      h("button", { type: "button", class: "link", onclick: () => { for (const k of active) view[k] = ""; view.q = ""; view.company = null; view.page = 0; rerender(); } }, "امسح الفلاتر"),
     ]);
 
     const target = view.picked.size > 0 ? list.filter((c) => view.picked.has(c.id)) : list;
@@ -577,8 +587,4 @@ export function renderContacts(ctx: Ctx, rerender: () => void): HTMLElement {
     selected ? drawer(ctx, selected, rerender) : null,
     h("datalist", { id: "known-tags" }, tags.map(([t]) => h("option", { value: t }))),
   );
-}
-
-export function searchContacts(ctx: Ctx, q: string): void {
-  showContacts(ctx, "", q);
 }
